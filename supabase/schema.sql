@@ -253,3 +253,188 @@ begin
         alter publication supabase_realtime add table public.lab_students;
     end if;
 end $$;
+
+-- ============================================================================
+-- Faculty Studio (digital teaching workspace)
+--
+-- Boards and pages belong to one teacher. Nobody else can read or write them:
+-- there is no public or anon access at all. Page content can only change
+-- through save_studio_page(), which checks ownership, size, shape and the
+-- revision the client started from, so two tabs can never silently overwrite
+-- each other. Additions only; the lab tables above are unchanged.
+-- ============================================================================
+
+create table if not exists public.studio_boards (
+    id uuid primary key default gen_random_uuid(),
+    owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+    title varchar(200) not null default 'Untitled board',
+    page_ids uuid[] not null default '{}',
+    settings jsonb not null default '{}'::jsonb,
+    revision integer not null default 1,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+);
+
+create table if not exists public.studio_pages (
+    id uuid primary key default gen_random_uuid(),
+    board_id uuid not null references public.studio_boards(id) on delete cascade,
+    owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+    title varchar(200) not null default 'Page',
+    position integer not null default 0,
+    background varchar(10) not null default 'plain'
+        check (background in ('plain', 'dots', 'grid', 'ruled', 'dark')),
+    content jsonb not null default '[]'::jsonb check (jsonb_typeof(content) = 'array'),
+    revision integer not null default 1,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_studio_boards_owner on public.studio_boards (owner_id, updated_at desc);
+create index if not exists idx_studio_pages_board on public.studio_pages (board_id, position);
+
+alter table public.studio_boards enable row level security;
+alter table public.studio_pages enable row level security;
+
+drop policy if exists "Teachers read their own boards" on public.studio_boards;
+drop policy if exists "Teachers create their own boards" on public.studio_boards;
+drop policy if exists "Teachers update their own boards" on public.studio_boards;
+drop policy if exists "Teachers delete their own boards" on public.studio_boards;
+drop policy if exists "Teachers read their own pages" on public.studio_pages;
+drop policy if exists "Teachers create pages on their own boards" on public.studio_pages;
+drop policy if exists "Teachers update their own pages" on public.studio_pages;
+drop policy if exists "Teachers delete their own pages" on public.studio_pages;
+
+create policy "Teachers read their own boards"
+    on public.studio_boards for select to authenticated
+    using (owner_id = auth.uid() and public.is_institution_teacher());
+
+create policy "Teachers create their own boards"
+    on public.studio_boards for insert to authenticated
+    with check (owner_id = auth.uid() and public.is_institution_teacher());
+
+create policy "Teachers update their own boards"
+    on public.studio_boards for update to authenticated
+    using (owner_id = auth.uid() and public.is_institution_teacher())
+    with check (owner_id = auth.uid() and public.is_institution_teacher());
+
+create policy "Teachers delete their own boards"
+    on public.studio_boards for delete to authenticated
+    using (owner_id = auth.uid() and public.is_institution_teacher());
+
+create policy "Teachers read their own pages"
+    on public.studio_pages for select to authenticated
+    using (owner_id = auth.uid() and public.is_institution_teacher());
+
+create policy "Teachers create pages on their own boards"
+    on public.studio_pages for insert to authenticated
+    with check (
+        owner_id = auth.uid() and public.is_institution_teacher()
+        and exists (select 1 from public.studio_boards b where b.id = board_id and b.owner_id = auth.uid())
+    );
+
+create policy "Teachers update their own pages"
+    on public.studio_pages for update to authenticated
+    using (owner_id = auth.uid() and public.is_institution_teacher())
+    with check (owner_id = auth.uid() and public.is_institution_teacher());
+
+create policy "Teachers delete their own pages"
+    on public.studio_pages for delete to authenticated
+    using (owner_id = auth.uid() and public.is_institution_teacher());
+
+-- Privileges: no anon access. Direct updates may only touch metadata; page
+-- content and revisions change only through save_studio_page().
+revoke all on public.studio_boards from anon, authenticated;
+revoke all on public.studio_pages from anon, authenticated;
+grant select, insert, delete on public.studio_boards to authenticated;
+grant update (title, page_ids, settings, updated_at) on public.studio_boards to authenticated;
+grant select, insert, delete on public.studio_pages to authenticated;
+grant update (title, position) on public.studio_pages to authenticated;
+
+-- Bump a board's revision whenever its row changes.
+create or replace function public.studio_boards_touch()
+returns trigger
+language plpgsql
+as $$
+begin
+    new.revision := old.revision + 1;
+    new.updated_at := now();
+    return new;
+end;
+$$;
+
+drop trigger if exists studio_boards_touch on public.studio_boards;
+create trigger studio_boards_touch
+    before update on public.studio_boards
+    for each row execute function public.studio_boards_touch();
+
+-- Save a page's content. Raises:
+--   studio_not_allowed        not a signed-in institution teacher
+--   studio_content_too_large  over 2 MB
+--   studio_invalid_content    wrong shape
+--   studio_page_not_found     no such page, or not yours
+--   studio_revision_conflict  someone saved a newer revision first
+-- Returns the new revision.
+create or replace function public.save_studio_page(
+    p_page_id uuid,
+    p_expected_revision integer,
+    p_content jsonb
+)
+returns integer
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+    v_page public.studio_pages%rowtype;
+    v_revision integer;
+begin
+    if auth.uid() is null or not public.is_institution_teacher() then
+        raise exception 'studio_not_allowed' using errcode = '42501';
+    end if;
+
+    if octet_length(p_content::text) > 2097152 then
+        raise exception 'studio_content_too_large' using errcode = '54000';
+    end if;
+
+    if jsonb_typeof(p_content) is distinct from 'object'
+       or jsonb_typeof(p_content -> 'objects') is distinct from 'array'
+       or jsonb_typeof(p_content -> 'title') is distinct from 'string'
+       or coalesce(p_content ->> 'background', '') not in ('plain', 'dots', 'grid', 'ruled', 'dark')
+       or exists (
+           select 1 from jsonb_array_elements(p_content -> 'objects') o
+           where jsonb_typeof(o) is distinct from 'object'
+              or jsonb_typeof(o -> 'id') is distinct from 'string'
+              or coalesce(o ->> 'type', '') not in
+                 ('stroke', 'shape', 'text', 'code', 'flowNode', 'flowEdge', 'equation', 'dsNode', 'dsEdge')
+       )
+    then
+        raise exception 'studio_invalid_content' using errcode = '22023';
+    end if;
+
+    select * into v_page from public.studio_pages where id = p_page_id for update;
+    if not found or v_page.owner_id <> auth.uid() then
+        raise exception 'studio_page_not_found' using errcode = 'P0002';
+    end if;
+
+    if v_page.revision <> p_expected_revision then
+        raise exception 'studio_revision_conflict' using errcode = '40001',
+            detail = v_page.revision::text;
+    end if;
+
+    update public.studio_pages
+    set content = p_content -> 'objects',
+        title = left(p_content ->> 'title', 200),
+        background = p_content ->> 'background',
+        revision = revision + 1,
+        updated_at = now()
+    where id = p_page_id
+    returning revision into v_revision;
+
+    update public.studio_boards set updated_at = now() where id = v_page.board_id;
+
+    return v_revision;
+end;
+$$;
+
+revoke all on function public.save_studio_page(uuid, integer, jsonb) from public, anon;
+grant execute on function public.save_studio_page(uuid, integer, jsonb) to authenticated;

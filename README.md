@@ -37,7 +37,9 @@ In a typical 60-student programming lab, the professor has no idea who's stuck, 
 | **AI Lab Assistant** | Guided Socratic hints — never spoon-feeds answers. |
 | **Instructor Dashboard** | Real-time queue of stuck students with classified error diagnosis. |
 | **Error Classification Engine** | Three-tier diagnosis: Syntax → Logic → Conceptual. |
-| **Academic Integrity** | AST-level code similarity detection + AI-generation flagging. |
+| **Class Insights** | Live completion totals, help requests, and groups of students with the same latest-run error. |
+| **Academic Integrity** | Parser-based similarity checks against current lab snapshots, with matched source excerpts for instructor review. |
+| **Faculty Studio** | Teacher-only digital whiteboard at `/studio`: boards and pages, pen/highlighter/shapes/text, LaTeX equations, paper backgrounds, autosave with offline recovery, presentation mode, PNG/PDF/JSON export. |
 
 ---
 
@@ -131,6 +133,29 @@ How access works:
 
 ---
 
+## Faculty Studio
+
+Faculty Studio is a whiteboard for teaching, built into LabSync. Teachers open it with the **Faculty Studio** button in the dashboard header (or `/studio`); students and signed-out visitors are sent to `/login`.
+
+| Area | What it does |
+|---|---|
+| **Boards** | Board list with create, rename, duplicate and delete (with confirmation). Each board has pages you can add, rename, duplicate, delete, drag to reorder and preview as thumbnails. |
+| **Tools** | Select, pan, pen, pencil, highlighter, eraser, shapes, text, laser pointer and equation, each with its own remembered colour, size, opacity, fill, outline and stroke preset (Precise / Balanced / Smooth). |
+| **Equations** | LaTeX editor with a live MathJax 4 SVG preview, loaded only when opened. Equations are stored as images that keep their LaTeX, so they can be edited again. |
+| **Backgrounds** | Plain, dots, grid, ruled and dark (chalkboard) per page. Patterns stay aligned when zooming and panning and are included in exports. |
+| **Shortcuts** | V, P, B, H, E, R, T, L, Q for tools, hold Space to pan, Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+Z redo, Delete, PageUp/PageDown for pages and `?` for the full list. Shortcuts never fire while typing. |
+| **Saving** | Every change goes to an IndexedDB journal first, and the stroke being drawn is saved every 500 ms. Pages sync about 2 s after editing stops (never while the pointer moves), with retry and backoff. The status shows Saved, Saving, Offline or Conflict. If a page was changed elsewhere, you choose which version to keep, and unsaved work is offered back after a crash or reload. |
+| **Presenting** | Full-screen, read-only presentation with page indicator, arrow keys / PageUp / PageDown, Esc to exit, laser pointer and an optional pen. |
+| **Export** | PNG of the current page (1x, 2x, 3x), a PDF with one page per board page, and a JSON backup that can be imported back (validated before import). |
+
+**Storage.** With Supabase configured, boards are saved in the `studio_boards` and `studio_pages` tables from [`supabase/schema.sql`](supabase/schema.sql). Only the owning teacher can read or change them (RLS plus `is_institution_teacher()`), and nothing is public. Pages are saved only through `save_studio_page(page_id, expected_revision, content)`, which checks ownership, shape, a ~2 MB size limit and the revision, and can safely be retried. In demo mode, boards are kept in this browser's IndexedDB.
+
+**Code layout.** The data model and shared contracts are in `src/lib/studio/model.ts`. Storage, autosave, pages, boards and export are in `src/lib/studio/*Manager.ts`, `backends.ts` and `studioDb.ts`. The workspace UI is in `src/components/studio/`. The drawing engine (Konva canvas, store, tools, renderer) is in `src/components/studio/canvas/` and `src/lib/studio/`, and the workspace reaches it through `src/lib/studio/host.ts`.
+
+Run the studio tests with `npm run test:studio`. MathJax is copied to `public/mathjax/` automatically by `predev` / `prebuild`.
+
+---
+
 ## Project Structure
 
 ```
@@ -141,6 +166,7 @@ src/
 │   ├── globals.css           # Design system (dark + light mode)
 │   ├── ide/page.tsx          # Student IDE page
 │   ├── dashboard/page.tsx    # Instructor dashboard
+│   ├── studio/               # Faculty Studio: board list + /studio/[boardId] workspace
 │   └── api/
 │       ├── execute/route.ts  # Code execution API
 │       └── hint/route.ts     # AI hint generation API
@@ -154,6 +180,7 @@ src/
 ├── lib/
 │   ├── store.ts              # Zustand state management
 │   ├── classifier.ts         # Error classification engine
+│   ├── studio/               # Faculty Studio data model, storage, autosave, export
 │   └── theme.ts              # Dark/light theme hook
 └── public/
     ├── favicon.svg
@@ -175,6 +202,12 @@ src/
 ### Teacher demo class
 
 **Try the live demo** signs in as the shared demo teacher and opens a ready-made C++ lab, *Arrays and searching*, with eight sample students. They're in different states: asked for help, stuck on a syntax or logic error, coding, and done. Select a student and choose **Open student view**, or use the name buttons along the top. That opens the student's editor in a new tab, with their code and help status, and edits there show up on the dashboard live. Any teacher can open the same class with **C++ demo class**. A student's view opens only in the browser that created the class. Demo labs older than two hours are ended when a new one is created.
+
+### Class insights and academic integrity
+
+Open **Class insights** on the instructor dashboard to see how many students marked themselves done, who needs help, and which errors are recurring in students’ latest runs. Select a student to inspect their current editor snapshot.
+
+Open **Academic integrity** to compare code from students in the selected lab. The scan discounts built-in templates and the lab’s starter and latest shared instructor code. It shows candidate matches with side-by-side excerpts. **Live monitoring** refreshes the scan when code changes while this view is open. Similarity can come from common approaches to the same assignment, so review the code and context before drawing conclusions. Review status is saved in the current browser.
 
 ---
 
