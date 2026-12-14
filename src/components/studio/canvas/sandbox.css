@@ -1,0 +1,335 @@
+/* TEMPORARY: styles for Person A's engine sandbox. Removed with the sandbox. */
+
+.sbx {
+  position: fixed;
+  inset: 0;
+  font-family: var(--font-plex-sans), system-ui, sans-serif;
+  color: #1f2330;
+  --sbx-accent: #2450d6;
+  --sbx-accent-soft: #e6ecfc;
+  --sbx-surface: #ffffff;
+  --sbx-border: #e3e5ea;
+  --sbx-shadow: 0 1px 2px rgba(20, 33, 61, 0.06), 0 6px 20px rgba(20, 33, 61, 0.08);
+}
+
+.sbx-canvas {
+  position: absolute;
+  inset: 0;
+}
+
+.sbx button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.sbx button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.sbx button:focus-visible,
+.sbx input:focus-visible {
+  outline: 2px solid var(--sbx-accent);
+  outline-offset: 2px;
+}
+
+/* Floating surfaces */
+.sbx-toolbar,
+.sbx-panel,
+.sbx-group,
+.sbx-icon,
+.sbx-menu,
+.sbx-dialog {
+  background: var(--sbx-surface);
+  border: 1px solid var(--sbx-border);
+  box-shadow: var(--sbx-shadow);
+  border-radius: 10px;
+}
+
+.sbx-corner {
+  position: absolute;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  z-index: 3;
+}
+.sbx-tl { top: 14px; left: 14px; align-items: flex-start; z-index: 6; }
+.sbx-bl { bottom: 14px; left: 14px; }
+.sbx-br { bottom: 14px; right: 14px; }
+
+.sbx-icon {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+.sbx-icon:hover { background: #f3f4f7; }
+
+/* Tool bar */
+.sbx-toolbar {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 2px;
+  padding: 5px;
+  z-index: 3;
+}
+
+.sbx-tool {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  padding: 0;
+}
+.sbx-tool:hover { background: #f3f4f7; }
+.sbx-tool[aria-pressed='true'] {
+  background: var(--sbx-accent-soft);
+  color: var(--sbx-accent);
+}
+.sbx-digit {
+  position: absolute;
+  right: 4px;
+  bottom: 2px;
+  font-size: 9px;
+  line-height: 1;
+  color: #8a8f9c;
+}
+
+/* Properties panel */
+.sbx-panel {
+  position: absolute;
+  top: 66px;
+  left: 14px;
+  width: 210px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  z-index: 3;
+  max-height: calc(100vh - 140px);
+  overflow: auto;
+}
+
+.sbx-section h3 {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #6b7080;
+}
+
+.sbx-section input[type='range'] {
+  width: 100%;
+  accent-color: var(--sbx-accent);
+}
+
+.sbx-swatches {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 5px;
+}
+
+.sbx-swatch {
+  aspect-ratio: 1;
+  width: 100%;
+  border-radius: 6px;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  padding: 0;
+  position: relative;
+}
+.sbx-swatch[aria-pressed='true'] {
+  box-shadow: 0 0 0 2px #fff, 0 0 0 3.5px var(--sbx-accent);
+}
+.sbx-none {
+  background: linear-gradient(135deg, #fff 45%, #d42a3c 46%, #d42a3c 54%, #fff 55%);
+}
+.sbx-custom {
+  background: conic-gradient(#f44, #fd4, #4d6, #4cf, #64f, #f4c, #f44);
+  cursor: pointer;
+  overflow: hidden;
+}
+.sbx-custom input {
+  opacity: 0;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+}
+
+.sbx-seg {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.sbx-seg button {
+  flex: 1;
+  min-height: 30px;
+  border: 1px solid var(--sbx-border);
+  border-radius: 6px;
+  background: #fff;
+  font-size: 12px;
+  display: grid;
+  place-items: center;
+}
+.sbx-seg button[aria-pressed='true'] {
+  border-color: var(--sbx-accent);
+  background: var(--sbx-accent-soft);
+  color: var(--sbx-accent);
+}
+.sbx-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sbx-list button {
+  text-align: left;
+  padding: 7px 10px;
+  border: 1px solid var(--sbx-border);
+  border-radius: 6px;
+  background: #fff;
+  font-size: 12px;
+}
+.sbx-list button:hover { background: #f3f4f7; }
+.sbx-list button[aria-pressed='true'] {
+  border-color: var(--sbx-accent);
+  background: var(--sbx-accent-soft);
+  color: var(--sbx-accent);
+}
+
+.sbx-line {
+  display: block;
+  width: 22px;
+  border-radius: 4px;
+  background: currentColor;
+}
+
+.sbx-actions {
+  display: flex;
+  gap: 4px;
+}
+.sbx-actions button {
+  flex: 1;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--sbx-border);
+  border-radius: 6px;
+  background: #fff;
+}
+.sbx-actions button:hover { background: #f3f4f7; }
+
+.sbx-note {
+  margin: 6px 0 0;
+  font-size: 11px;
+  color: #8a8f9c;
+}
+
+.sbx-danger { color: #c42436 !important; }
+
+/* Bottom-left groups */
+.sbx-group {
+  display: flex;
+  overflow: hidden;
+}
+.sbx-group button {
+  min-width: 36px;
+  height: 36px;
+  border: 0;
+  background: transparent;
+  display: grid;
+  place-items: center;
+  font-size: 15px;
+}
+.sbx-group button:not(:disabled):hover { background: #f3f4f7; }
+.sbx-zoom {
+  min-width: 56px !important;
+  font-size: 12px !important;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Menu */
+.sbx-menu {
+  margin-top: 6px;
+  padding: 6px;
+  min-width: 250px;
+  display: flex;
+  flex-direction: column;
+  position: absolute;
+  top: 40px;
+  left: 0;
+}
+.sbx-menu button {
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.sbx-menu button:hover { background: #f3f4f7; }
+.sbx-menu kbd,
+.sbx-dialog dd {
+  font-family: var(--font-plex-mono), ui-monospace, monospace;
+  font-size: 11px;
+  color: #6b7080;
+}
+.sbx-menu .sbx-note { padding: 4px 10px 2px; }
+
+/* Shortcut dialog */
+.sbx-dialog-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(20, 33, 61, 0.25);
+  display: grid;
+  place-items: center;
+  z-index: 10;
+}
+.sbx-dialog {
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 64px);
+  overflow: auto;
+  padding: 16px 20px 20px;
+}
+.sbx-dialog header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.sbx-dialog h2 {
+  margin: 0;
+  font-size: 16px;
+  flex: 1;
+}
+.sbx-dialog header .sbx-icon {
+  box-shadow: none;
+  width: 32px;
+  height: 32px;
+}
+.sbx-dialog dl {
+  margin: 0;
+}
+.sbx-dialog dl div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 7px 0;
+  border-bottom: 1px solid #f0f1f4;
+  font-size: 13px;
+}
+.sbx-dialog dd {
+  margin: 0;
+  text-align: right;
+}
