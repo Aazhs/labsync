@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef, useEffect, useState } from 'react';
-import { useIDEStore } from '@/lib/store';
+import { useIDEStore, type OutputLine } from '@/lib/store';
 import {
   Terminal as TerminalIcon,
   CircleCheck,
@@ -12,13 +12,36 @@ import {
   Trash2,
   ArrowRight,
   Lightbulb,
+  Keyboard,
 } from 'lucide-react';
 
 interface OutputPanelProps {
-  onRun?: (customStdin?: string) => void;
+  /** Runs the program; with `customStdin`, re-runs it with everything typed so far. `eof` closes the input. */
+  onRun?: (customStdin?: string, eof?: boolean) => void;
+  onStop?: () => void;
 }
 
-export default function OutputPanel({ onRun }: OutputPanelProps) {
+/** Consecutive program output and typed input, shown as one terminal stream. */
+type Block =
+  | { kind: 'stream'; parts: { text: string; typed: boolean }[] }
+  | { kind: 'line'; type: OutputLine['type']; text: string };
+
+function toBlocks(output: OutputLine[]): Block[] {
+  const blocks: Block[] = [];
+  for (const line of output) {
+    if (line.type === 'stdout' || line.type === 'stdin') {
+      const last = blocks[blocks.length - 1];
+      const part = { text: line.type === 'stdin' ? `${line.content}\n` : line.content, typed: line.type === 'stdin' };
+      if (last?.kind === 'stream') last.parts.push(part);
+      else blocks.push({ kind: 'stream', parts: [part] });
+    } else {
+      blocks.push({ kind: 'line', type: line.type, text: line.content });
+    }
+  }
+  return blocks;
+}
+
+export default function OutputPanel({ onRun, onStop }: OutputPanelProps) {
   const {
     output,
     lastResult,
@@ -28,6 +51,8 @@ export default function OutputPanel({ onRun }: OutputPanelProps) {
     isRunning,
     isWaitingForInput,
     terminalHistory,
+    programInput,
+    setProgramInput,
     setStdin,
     setIsWaitingForInput,
     pushTerminalHistory,
@@ -48,9 +73,9 @@ export default function OutputPanel({ onRun }: OutputPanelProps) {
     if (scrollRef.current && (activeOutputTab === 'output' || activeOutputTab === 'terminal')) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [output, activeOutputTab]);
+  }, [output, activeOutputTab, isWaitingForInput, isRunning]);
 
-  // When program is waiting for input, automatically focus the terminal cursor
+  // When the program is waiting for input, put the cursor where the answer goes
   useEffect(() => {
     if (isWaitingForInput && (activeOutputTab === 'output' || activeOutputTab === 'terminal')) {
       inputRef.current?.focus();
@@ -72,61 +97,32 @@ export default function OutputPanel({ onRun }: OutputPanelProps) {
       ? 'cpp'
       : 'c';
 
-  // Keyboard navigation & submission in terminal
+  /** Sends typed lines to the program (one re-run with all input so far). */
+  const send = (lines: string[], eof = false) => {
+    lines.forEach((line) => addOutput({ type: 'stdin', content: line, timestamp: Date.now() }));
+    const nextStdin = useIDEStore.getState().stdin + lines.map((l) => `${l}\n`).join('');
+    setStdin(nextStdin);
+    setCliInput('');
+    setHistoryIdx(-1);
+    setIsWaitingForInput(false);
+    if (eof) addOutput({ type: 'system', content: '^D  (end of input)', timestamp: Date.now() });
+    onRun?.(nextStdin, eof);
+  };
+
+  // Enter sends a line, Ctrl+D ends the input, Esc stops, ↑/↓ recall earlier answers.
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      const val = cliInput;
-      if (!val && !isWaitingForInput) return;
-
-      // Handle standard terminal commands
-      if (val.trim() === 'clear') {
-        clearOutput();
-        setCliInput('');
-        setHistoryIdx(-1);
-        return;
-      }
-      if (val.trim() === 'run') {
-        setCliInput('');
-        setHistoryIdx(-1);
-        if (onRun) onRun();
-        return;
-      }
-      if (val.trim() === 'help') {
-        addOutput({
-          type: 'system',
-          content: 'Terminal commands:\n  run   - Execute active code\n  clear - Clear terminal',
-          timestamp: Date.now(),
-        });
-        setCliInput('');
-        setHistoryIdx(-1);
-        return;
-      }
-
-      // Add to command history
-      if (val.trim()) {
-        pushTerminalHistory(val);
-      }
-      setHistoryIdx(-1);
-
-      // Echo input into the terminal stream
-      addOutput({
-        type: 'stdin',
-        content: val,
-        timestamp: Date.now(),
-      });
-
-      // Append to accumulated stdin using fresh store state
-      const currentStdin = useIDEStore.getState().stdin;
-      const nextStdin = currentStdin ? `${currentStdin.trimEnd()}\n${val}\n` : `${val}\n`;
-      setStdin(nextStdin);
+      if (cliInput.trim()) pushTerminalHistory(cliInput);
+      send([cliInput]);
+    } else if (e.key.toLowerCase() === 'd' && e.ctrlKey) {
+      e.preventDefault();
+      send(cliInput ? [cliInput] : [], true);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
       setCliInput('');
-      setIsWaitingForInput(false);
-
-      // Re-trigger execution with the updated standard input
-      if (onRun) {
-        onRun(nextStdin);
-      }
+      if (onStop) onStop();
+      else setIsWaitingForInput(false);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       if (terminalHistory.length === 0) return;
@@ -147,33 +143,14 @@ export default function OutputPanel({ onRun }: OutputPanelProps) {
     }
   };
 
+  // Pasting several lines answers several prompts at once; blank lines inside are kept.
   const handlePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
-    const text = e.clipboardData.getData('text');
-    if (text.includes('\n')) {
-      e.preventDefault();
-      const lines = text.split('\n').filter((l) => l.trim() !== '');
-      if (lines.length === 0) return;
-
-      lines.forEach((line) => {
-        addOutput({
-          type: 'stdin',
-          content: line,
-          timestamp: Date.now(),
-        });
-      });
-
-      const currentStdin = useIDEStore.getState().stdin;
-      const nextStdin = currentStdin
-        ? `${currentStdin.trimEnd()}\n${lines.join('\n')}\n`
-        : `${lines.join('\n')}\n`;
-
-      setStdin(nextStdin);
-      setCliInput('');
-      setIsWaitingForInput(false);
-      if (onRun) {
-        onRun(nextStdin);
-      }
-    }
+    const text = e.clipboardData.getData('text').replace(/\r\n?/g, '\n');
+    if (!text.includes('\n')) return;
+    e.preventDefault();
+    const lines = `${cliInput}${text}`.split('\n');
+    if (lines[lines.length - 1] === '') lines.pop();
+    if (lines.length) send(lines);
   };
 
   const isTerminalActive = activeOutputTab === 'terminal' || activeOutputTab === 'output';
@@ -202,6 +179,24 @@ export default function OutputPanel({ onRun }: OutputPanelProps) {
       </div>
     ) : null;
 
+  const inlineInput = (
+    <input
+      ref={inputRef}
+      type="text"
+      className="terminal-inline-input"
+      value={cliInput}
+      onChange={(e) => setCliInput(e.target.value)}
+      onKeyDown={handleKeyDown}
+      onPaste={handlePaste}
+      aria-label="Input for the program"
+      placeholder="type here and press Enter"
+      autoComplete="off"
+      autoCapitalize="off"
+      autoCorrect="off"
+      spellCheck={false}
+    />
+  );
+
   return (
     <div className="panel" style={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
       {/* Header Tab Bar */}
@@ -212,6 +207,16 @@ export default function OutputPanel({ onRun }: OutputPanelProps) {
         >
           <TerminalIcon size={13} />
           Terminal
+        </button>
+
+        <button
+          className={`tab ${activeOutputTab === 'input' ? 'active' : ''}`}
+          onClick={() => setActiveOutputTab('input')}
+          title="Give the program all of its input at once"
+        >
+          <Keyboard size={13} />
+          Input
+          {programInput.trim() && <span className="tab-dot" aria-label="(in use)" />}
         </button>
 
         <button
@@ -266,77 +271,101 @@ export default function OutputPanel({ onRun }: OutputPanelProps) {
       {/* Content Area */}
       <div style={{ flex: 1, minHeight: 0, position: 'relative', overflow: 'hidden' }}>
         {isTerminalActive ? (
-          /* Unified Terminal */
-          <div
-            className="terminal-container"
-            onClick={() => inputRef.current?.focus()}
-          >
+          <div className="terminal-container" onClick={() => isWaitingForInput && inputRef.current?.focus()}>
             <div className="terminal-scroll-area" ref={scrollRef}>
-              {output.length === 0 ? (
-                <div style={{ color: 'var(--text-faint)', fontSize: 12, marginBottom: 6 }}>
-                  LabSync Terminal — Press &quot;Run Code&quot; (⌘↵) to execute. Output and stdin appear here.
+              {output.length === 0 && !isRunning ? (
+                <div className="terminal-empty">
+                  Press <strong>Run</strong> (⌘↵ / Ctrl+↵) to run your program. If it asks for input, type your answer here and press Enter.
                 </div>
               ) : (
-                output.map((line, i) => {
-                  if (line.type === 'stdin') {
+                toBlocks(output).map((block, i, blocks) => {
+                  if (block.kind === 'stream') {
+                    const isLast = i === blocks.length - 1;
                     return (
-                      <div key={i} className="terminal-line terminal-stdin-line">
-                        <span className="terminal-prompt-symbol">❯</span>
-                        <span>{line.content}</span>
+                      <div key={i} className="terminal-line terminal-stdout">
+                        {block.parts.map((part, j) => {
+                          // A line break at the very end only matters when the input box follows it.
+                          const text =
+                            j === block.parts.length - 1 && !(isLast && isWaitingForInput) ? part.text.replace(/\n$/, '') : part.text;
+                          return part.typed ? (
+                            <span key={j} className="terminal-typed">{text}</span>
+                          ) : (
+                            <span key={j}>{text}</span>
+                          );
+                        })}
+                        {isLast && isWaitingForInput && inlineInput}
                       </div>
                     );
                   }
-                  if (line.type === 'system') {
-                    return (
-                      <div key={i} className="terminal-line terminal-system">
-                        {line.content}
-                      </div>
-                    );
-                  }
-                  if (line.type === 'error' || line.type === 'stderr') {
-                    return (
-                      <div key={i} className="terminal-line terminal-stderr">
-                        {line.content}
-                      </div>
-                    );
-                  }
-                  if (line.type === 'success') {
-                    return (
-                      <div key={i} className="terminal-line terminal-success">
-                        {line.content}
-                      </div>
-                    );
-                  }
+                  const cls =
+                    block.type === 'system'
+                      ? 'terminal-system'
+                      : block.type === 'success'
+                      ? 'terminal-success'
+                      : 'terminal-stderr';
                   return (
-                    <div key={i} className="terminal-line terminal-stdout">
-                      {line.content}
+                    <div key={i} className={`terminal-line ${cls}`}>
+                      {block.text}
                     </div>
                   );
                 })
               )}
 
-              {/* Active inline terminal input prompt */}
-              <div className="terminal-prompt-row">
-                <span className="terminal-prompt-symbol">❯</span>
-                <input
-                  ref={inputRef}
-                  type="text"
-                  className="terminal-prompt-input"
-                  value={cliInput}
-                  onChange={(e) => setCliInput(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  onPaste={handlePaste}
-                  placeholder={
-                    isWaitingForInput
-                      ? 'Type input for program and press Enter ↵'
-                      : isRunning
-                      ? 'Running...'
-                      : ''
-                  }
-                  autoComplete="off"
-                  spellCheck={false}
-                />
+              {/* The program asked for input before printing anything (or after a message line). */}
+              {isWaitingForInput && output[output.length - 1]?.type !== 'stdout' && output[output.length - 1]?.type !== 'stdin' && (
+                <div className="terminal-line terminal-stdout">{inlineInput}</div>
+              )}
+
+              {isWaitingForInput && (
+                <div className="terminal-input-hint">
+                  <span>The program is waiting for input.</span>
+                  <span><kbd>Enter</kbd> send</span>
+                  <button type="button" className="link-btn" onClick={() => send(cliInput ? [cliInput] : [], true)}>
+                    <kbd>Ctrl</kbd>+<kbd>D</kbd> end input
+                  </button>
+                  <button type="button" className="link-btn" onClick={() => (onStop ? onStop() : setIsWaitingForInput(false))}>
+                    <kbd>Esc</kbd> stop
+                  </button>
+                </div>
+              )}
+
+              {isRunning && (
+                <div className="terminal-line terminal-system terminal-running">
+                  <span className="terminal-spinner" aria-hidden /> Running…
+                </div>
+              )}
+
+              {!isRunning && !isWaitingForInput && diagnosis && <div className="terminal-diagnosis">{diagnosis}</div>}
+            </div>
+          </div>
+        ) : activeOutputTab === 'input' ? (
+          <div className="program-input">
+            <div className="program-input-head">
+              <div>
+                <strong>Program input</strong>
+                <p>
+                  Paste everything your program reads, one value or line per line. When this box has text, <strong>Run</strong> gives
+                  it all to the program at once, the way online judges do, instead of asking in the terminal.
+                </p>
               </div>
+              {programInput && (
+                <button type="button" className="link-btn" onClick={() => setProgramInput('')}>
+                  Clear
+                </button>
+              )}
+            </div>
+            <textarea
+              className="program-input-box"
+              value={programInput}
+              onChange={(e) => setProgramInput(e.target.value)}
+              placeholder={'For example:\n3\n10 20 30'}
+              spellCheck={false}
+              aria-label="Program input"
+            />
+            <div className="program-input-foot">
+              {programInput.trim()
+                ? 'Run will use this input. Empty the box to type input in the terminal instead.'
+                : 'Empty: Run asks for input in the terminal whenever the program needs it.'}
             </div>
           </div>
         ) : (

@@ -226,7 +226,7 @@ export type OutputLine = {
   timestamp: number;
 };
 
-export type OutputTab = 'terminal' | 'problems' | 'output';
+export type OutputTab = 'terminal' | 'input' | 'problems' | 'output';
 
 export type HintMessage = {
   role: 'user' | 'assistant';
@@ -266,6 +266,8 @@ interface IDEStore {
 
   // Stdin & Interactive Terminal
   stdin: string;
+  /** Text from the Input tab. When it is not empty, Run feeds it to the program in one go. */
+  programInput: string;
   terminalInputValue: string;
   terminalHistory: string[];
   
@@ -306,6 +308,7 @@ interface IDEStore {
   setLastResult: (result: ExecutionResult | null) => void;
   setIsWaitingForInput: (waiting: boolean) => void;
   setStdin: (stdin: string) => void;
+  setProgramInput: (input: string) => void;
   setTerminalInputValue: (val: string) => void;
   pushTerminalHistory: (cmd: string) => void;
   toggleOutput: () => void;
@@ -405,6 +408,7 @@ export const useIDEStore = create<IDEStore>()(
   
   // Stdin & Interactive Terminal
   stdin: '',
+  programInput: '',
   terminalInputValue: '',
   terminalHistory: [],
   
@@ -467,6 +471,7 @@ export const useIDEStore = create<IDEStore>()(
   setLastResult: (lastResult) => set({ lastResult }),
   setIsWaitingForInput: (isWaitingForInput) => set({ isWaitingForInput }),
   setStdin: (stdin) => set({ stdin }),
+  setProgramInput: (programInput) => set({ programInput }),
   setTerminalInputValue: (terminalInputValue) => set({ terminalInputValue }),
   pushTerminalHistory: (cmd) =>
     set((state) => {
@@ -631,6 +636,7 @@ export const useIDEStore = create<IDEStore>()(
         soundEnabled: state.soundEnabled,
         vimModeEnabled: state.vimModeEnabled,
         sessionMode: state.sessionMode,
+        programInput: state.programInput,
       }),
     }
   )

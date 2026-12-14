@@ -3,6 +3,7 @@ import { instrument, readRecording } from '@/lib/visualiser/trace';
 import { runtimeLanguages } from '@/lib/visualiser/source';
 import { classifyError } from '@/lib/classifier';
 import { createRateLimiter, getClientIp } from '@/lib/rateLimit';
+import { cleanRuntimeMessage, fixLineNumbers, hasWaitingMarker, prepareProgram, preparePythonEntrypoint, stripLinePrefix, WAITING_MARKER, type RunLanguage } from '@/lib/runPrep';
 
 // Judge0 CE — defaults to the free public instance (no key required).
 const JUDGE0_API = (process.env.JUDGE0_API_URL || 'https://ce.judge0.com').replace(/\/+$/, '');
@@ -169,40 +170,9 @@ async function executeWithJudge0(code: string, languageId: number, stdin: string
   };
 }
 
-/**
- * Wraps student code so common lab patterns behave as expected:
- * - Python files that define `main()` without calling it get an entrypoint guard.
- * - C/C++ programs reading from an exhausted stdin report "waiting for input" instead of
- *   silently looping on EOF, so the terminal can prompt the student for more input.
- */
-function prepareExecutableCode(code: string, languageId: number): string {
-  if (languageId === 71) {
-    const hasMainDef = /^\s*(def|async\s+def)\s+main\s*\(/m.test(code);
-    const hasEntrypoint = /__name__\s*==\s*['"]__main__['"]/.test(code) || /^main\s*\(/m.test(code);
-    if (hasMainDef && !hasEntrypoint) {
-      return `${code}\n\nif __name__ == "__main__":\n    main()\n`;
-    }
-  }
-
-  if (languageId === 54 && code.includes('cin')) {
-    const cinGuard = `#include <iostream>\nstruct __LabSyncCinGuard { __LabSyncCinGuard() { std::cin.exceptions(std::ios_base::eofbit); } };\nstatic __LabSyncCinGuard __labsync_cin_guard;\n`;
-    return `${cinGuard}\n${code}`;
-  }
-
-  if (languageId === 50 && code.includes('scanf')) {
-    // Preserves scanf's return value so checks like `scanf(...) == 1` keep working.
-    const scanfGuard = `#include <stdio.h>\n#include <stdlib.h>\nstatic int __labsync_scanf_check(int r) { if (r == EOF) { fprintf(stderr, "[LabSync:WAITING_INPUT]\\n"); exit(42); } return r; }\n#define scanf(...) __labsync_scanf_check(scanf(__VA_ARGS__))\n`;
-    return `${scanfGuard}\n${code}`;
-  }
-
-  return code;
-}
-
-const WAITING_FOR_INPUT_MARKERS = [
-  '[LabSync:WAITING_INPUT]',
-  'EOFError',
-  'NoSuchElementException',
-];
+// Fallbacks for programs the guards in runPrep.ts leave alone (for example a Python file with
+// `from __future__`): the end-of-input errors each runtime raises on its own.
+const WAITING_FOR_INPUT_MARKERS = ['EOFError', 'NoSuchElementException'];
 
 // GCC's libstdc++ reports the cin guard's exception as std::__ios_failure.
 const CIN_EOF_MARKERS = ['ios_base::failure', 'iostream_category', 'std::__ios_failure'];
@@ -216,7 +186,7 @@ export async function POST(request: NextRequest) {
     return errorResponse('Too many runs in a short time. Wait a few seconds and try again.', 429);
   }
 
-  let body: { code?: unknown; languageId?: unknown; stdin?: unknown; trace?: unknown };
+  let body: { code?: unknown; languageId?: unknown; stdin?: unknown; trace?: unknown; eof?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -240,17 +210,24 @@ export async function POST(request: NextRequest) {
     return errorResponse(`Input is too large (limit ${MAX_STDIN_BYTES / 1024} KB).`, 413);
   }
 
-  const language = Object.keys(runtimeLanguages).find(key => runtimeLanguages[key] === languageId)!;
+  const language = Object.keys(runtimeLanguages).find(key => runtimeLanguages[key] === languageId)! as RunLanguage;
+  // Interactive runs ask for more input when the program reads past what it was given.
+  // `eof: true` means the input is complete (Ctrl+D, or the Input tab): reads see a normal end of file.
+  const interactive = body.eof !== true;
   const mark = body.trace === true ? `__LS_${crypto.randomUUID().replaceAll('-', '')}__` : '';
   let code = rawCode;
+  let lineOffset = 0;
+  let linePrefix: string | undefined;
   if (mark) {
     try {
-      code = instrument(rawCode, language, mark, language === 'python' ? prepareExecutableCode(rawCode, languageId) : rawCode);
+      code = instrument(rawCode, language, mark, language === 'python' ? preparePythonEntrypoint(rawCode) : rawCode);
     } catch {
       return errorResponse('Could not prepare this file for recording. Its source walkthrough is available.', 422);
     }
+    if (language !== 'python') code = prepareProgram(code, language, interactive).code;
+  } else {
+    ({ code, lineOffset, linePrefix } = prepareProgram(rawCode, language, interactive));
   }
-  if (!mark || language !== 'python') code = prepareExecutableCode(code, languageId);
 
   let result: ExecutionResult;
   try {
@@ -268,16 +245,24 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  result.stderr = cleanRuntimeMessage(stripLinePrefix(fixLineNumbers(result.stderr, lineOffset), linePrefix, rawCode.split('\n')[0]));
+  result.compile_output = fixLineNumbers(result.compile_output, lineOffset);
+  if (result.stderr?.includes('Segmentation fault')) {
+    result.status = { ...result.status, description: 'Runtime Error (Segmentation fault)' };
+  }
+
   const stderr = result.stderr ?? '';
   const cinNeedsInput =
     languageId === 54 &&
     rawCode.includes('cin') &&
     CIN_EOF_MARKERS.some((marker) => stderr.includes(marker));
-  const needsInput = cinNeedsInput || WAITING_FOR_INPUT_MARKERS.some((marker) => stderr.includes(marker));
+  const needsInput = interactive && (cinNeedsInput || hasWaitingMarker(stderr) || WAITING_FOR_INPUT_MARKERS.some((marker) => stderr.includes(marker)));
   if (result.status.id !== 3 && needsInput) {
     result.status = { id: 13, description: 'Waiting for Input' };
     result.is_missing_input = true;
     result.stderr = null;
+  } else if (hasWaitingMarker(result.stderr)) {
+    result.stderr = result.stderr!.split('\n').filter((line) => line.trim() !== WAITING_MARKER).join('\n') || null;
   }
 
   if (mark) {

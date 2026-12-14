@@ -107,9 +107,12 @@ function IDEPageContent() {
   );
   const reportRun = studentSync.reportRun;
 
-  // Queue for rapid consecutive stdin inputs
-  const pendingStdinRef = useRef<string | null>(null);
-  const runCodeRef = useRef<(customStdin?: unknown) => Promise<void>>(() => Promise.resolve());
+  // Input typed while a run is still in flight; sent as soon as it finishes.
+  const pendingStdinRef = useRef<{ stdin: string; eof: boolean } | null>(null);
+  const runCodeRef = useRef<(customStdin?: unknown, eof?: boolean) => Promise<void>>(() => Promise.resolve());
+  // Everything the program printed in the previous run of this session. Each answer re-runs
+  // the program with all input so far, so only what comes after this is new.
+  const sessionStdoutRef = useRef('');
   const abortRef = useRef<AbortController | null>(null);
 
   // Apply the lab's state: load its code into the workspace once, then keep the
@@ -209,11 +212,24 @@ function IDEPageContent() {
   const [isResizingExplorer, setIsResizingExplorer] = useState(false);
   const [isResizingPreview, setIsResizingPreview] = useState(false);
 
-  const runCode = useCallback(async (customStdin?: unknown) => {
+  /**
+   * Runs the program. A fresh run (no `customStdin`) uses the Input tab's text when it has
+   * any, all at once and with the input closed, like an online judge. Otherwise the run is
+   * interactive: when the program needs more input, the terminal asks for it and the program
+   * runs again with everything typed so far (`customStdin`). `eof` closes the input (Ctrl+D).
+   */
+  const runCode = useCallback(async (customStdin?: unknown, eof = false) => {
     // Guard against React SyntheticEvent or other objects passed by click handlers
     const stdinStr = typeof customStdin === 'string' ? customStdin : undefined;
     const isInteractiveInput = stdinStr !== undefined;
-    const activeStdin = isInteractiveInput ? stdinStr : '';
+    const programInput = isInteractiveInput ? '' : useIDEStore.getState().programInput;
+    const usesInputTab = programInput.trim() !== '';
+    const activeStdin = isInteractiveInput
+      ? stdinStr
+      : usesInputTab
+      ? (programInput.endsWith('\n') ? programInput : `${programInput}\n`)
+      : '';
+    const closeInput = usesInputTab || eof;
 
     if (runLocked) {
       setActiveOutputTab('terminal');
@@ -228,8 +244,8 @@ function IDEPageContent() {
 
     if (isRunning) {
       if (isInteractiveInput) {
-        // Queue this stdin so it immediately executes when the currently running process finishes
-        pendingStdinRef.current = activeStdin;
+        // Queue this input so it runs as soon as the current run finishes
+        pendingStdinRef.current = { stdin: activeStdin, eof };
       }
       return;
     }
@@ -262,7 +278,7 @@ function IDEPageContent() {
       return;
     }
 
-    setActiveOutputTab('terminal');
+    if (useIDEStore.getState().activeOutputTab !== 'terminal') setActiveOutputTab('terminal');
 
     // Show output panel if hidden
     if (!useIDEStore.getState().showOutput) {
@@ -274,6 +290,7 @@ function IDEPageContent() {
       setLastResult(null);
       setStdin('');
       setIsWaitingForInput(false);
+      sessionStdoutRef.current = '';
     }
 
     // If current file is not runnable (e.g. .md or .txt), run the entrypoint file
@@ -310,9 +327,16 @@ function IDEPageContent() {
     if (!isInteractiveInput) {
       addOutput({
         type: 'system',
-        content: `$ ${cmdStr}`,
+        content: `$ ${cmdStr}${usesInputTab ? ' < input' : ''}`,
         timestamp: Date.now(),
       });
+      if (usesInputTab) {
+        addOutput({
+          type: 'system',
+          content: 'Using the text in the Input tab as the program’s input. Empty that tab to type input here instead.',
+          timestamp: Date.now(),
+        });
+      }
       if (useIDEStore.getState().soundEnabled) {
         soundManager.playExecute();
       }
@@ -330,6 +354,7 @@ function IDEPageContent() {
           code: targetCode,
           languageId: language.id,
           stdin: activeStdin,
+          eof: closeInput,
         }),
       });
 
@@ -338,7 +363,7 @@ function IDEPageContent() {
       if (result.error && !result.status) {
         addOutput({
           type: 'error',
-          content: `✗ Error: ${result.error}`,
+          content: `✗ ${result.error}`,
           timestamp: Date.now(),
         });
         setIsWaitingForInput(false);
@@ -352,76 +377,46 @@ function IDEPageContent() {
       if (result.compile_output) {
         addOutput({
           type: 'stderr',
-          content: result.compile_output,
+          content: result.compile_output.trimEnd(),
           timestamp: Date.now(),
         });
       }
 
-      // Check if error is missing standard input (EOFError, NoSuchElementException, or timeout waiting for stdin)
-      const isMissingInput =
-        Boolean(result.is_missing_input) ||
-        result.status?.id === 13 ||
-        result.stderr?.includes('EOFError') ||
-        result.stderr?.includes('NoSuchElementException') ||
-        result.stderr?.includes('ios_base::failure') ||
-        result.stderr?.includes('iostream_category') ||
-        (result.status?.id === 5 &&
-          (targetCode.includes('input(') ||
-            targetCode.includes('cin') ||
-            targetCode.includes('scanf') ||
-            targetCode.includes('Scanner') ||
-            targetCode.includes('readLine')));
+      // The server decides: the program stopped because it read past the input it was given.
+      const isMissingInput = Boolean(result.is_missing_input) || result.status?.id === 13;
 
-      // Show stdout
-      if (result.stdout) {
-        let displayStdout = result.stdout;
-        if (isInteractiveInput) {
-          const prevOutputs = useIDEStore
-            .getState()
-            .output.filter((o) => o.type === 'stdout')
-            .map((o) => o.content)
-            .join('');
-          if (prevOutputs && displayStdout.startsWith(prevOutputs.trimEnd())) {
-            displayStdout = displayStdout.substring(prevOutputs.trimEnd().length);
-          }
-        }
-        if (displayStdout.trim()) {
-          addOutput({
-            type: 'stdout',
-            content: displayStdout.trimEnd(),
-            timestamp: Date.now(),
-          });
-        }
+      // Show only what this run printed beyond the previous one (re-runs replay earlier output).
+      const stdout: string = result.stdout || '';
+      const previous = sessionStdoutRef.current;
+      const fresh = isInteractiveInput && stdout.startsWith(previous) ? stdout.slice(previous.length) : stdout;
+      sessionStdoutRef.current = stdout;
+      if (fresh) {
+        addOutput({
+          type: 'stdout',
+          content: fresh,
+          timestamp: Date.now(),
+        });
       }
 
       if (isMissingInput) {
         setIsWaitingForInput(true);
-        if (!result.stdout || !result.stdout.trim()) {
-          addOutput({
-            type: 'system',
-            content: 'Program is waiting for input (stdin):',
-            timestamp: Date.now(),
-          });
-        }
       } else {
         setIsWaitingForInput(false);
 
-        // Show stderr if not missing input
         if (result.stderr) {
           addOutput({
             type: 'stderr',
-            content: result.stderr,
+            content: result.stderr.trimEnd(),
             timestamp: Date.now(),
           });
         }
 
-        // Show status
         const isSuccess = result.status?.id === 3;
         addOutput({
           type: isSuccess ? 'success' : 'error',
           content: isSuccess
-            ? `✓ Process exited with code 0${result.time ? ` (${result.time}s)` : ''}`
-            : `✗ ${result.status?.description || 'Execution failed'}`,
+            ? `✓ Finished${result.time ? ` in ${result.time}s` : ''}`
+            : `✗ ${describeStatus(result.status)}`,
           timestamp: Date.now(),
         });
 
@@ -435,17 +430,13 @@ function IDEPageContent() {
 
         setLastResult(result);
         reportRun(isSuccess, result.classification);
-
-        if (!isSuccess && result.classification?.tier !== 'none') {
-          setActiveOutputTab('problems');
-        }
       }
     } catch (err) {
       // Stopped by the user; stopCode already reported it.
       if (controller.signal.aborted) return;
       addOutput({
         type: 'error',
-        content: `✗ Network error: ${err instanceof Error ? err.message : 'Unknown error'}`,
+        content: `✗ Could not reach the code runner: ${err instanceof Error ? err.message : 'unknown error'}. Check your connection and run again.`,
         timestamp: Date.now(),
       });
       setIsWaitingForInput(false);
@@ -456,10 +447,10 @@ function IDEPageContent() {
       abortRef.current = null;
       setIsRunning(false);
       if (!controller.signal.aborted && pendingStdinRef.current !== null) {
-        const nextInput = pendingStdinRef.current;
+        const next = pendingStdinRef.current;
         pendingStdinRef.current = null;
         setTimeout(() => {
-          runCodeRef.current(nextInput);
+          runCodeRef.current(next.stdin, next.eof);
         }, 30);
       }
     }
@@ -491,7 +482,7 @@ function IDEPageContent() {
     setIsWaitingForInput(false);
     addOutput({
       type: 'system',
-      content: '■ Execution stopped',
+      content: '■ Stopped',
       timestamp: Date.now(),
     });
   }, [setIsRunning, setIsWaitingForInput, addOutput]);
@@ -956,7 +947,7 @@ function IDEPageContent() {
                 flexDirection: 'column',
               }}
             >
-              <OutputPanel onRun={(customStdin?: string) => runCode(customStdin)} />
+              <OutputPanel onRun={(customStdin?: string, eof?: boolean) => runCode(customStdin, eof)} onStop={stopCode} />
             </div>
           )}
         </div>
@@ -1060,6 +1051,29 @@ function RoomGate({ title, message, action }: { title: string; message: string; 
       </div>
     </div>
   );
+}
+
+/** Judge0's status names in plain words ("Runtime Error (NZEC)" means a non-zero exit code). */
+function describeStatus(status?: { id: number; description: string }): string {
+  if (!status) return 'The program did not finish';
+  switch (status.id) {
+    case 4:
+      return 'Wrong answer';
+    case 5:
+      return 'Time limit exceeded: the program ran for more than 5 seconds. Look for a loop that never ends.';
+    case 6:
+      return 'Compilation failed. Fix the errors above, then run again.';
+    case 11:
+      return status.description.includes('Segmentation') ? 'Crashed: segmentation fault' : 'The program stopped with an error (non-zero exit code)';
+    case 7:
+    case 8:
+    case 9:
+    case 10:
+    case 12:
+      return `The program crashed: ${status.description.replace(/^Runtime Error \(?|\)$/g, '')}`;
+    default:
+      return status.description || 'The program did not finish';
+  }
 }
 
 export default function IDEPage() {
