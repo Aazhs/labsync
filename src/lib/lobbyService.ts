@@ -172,6 +172,10 @@ export async function createLobby(params: CreateLobbyParams, teacher: TeacherUse
         .single();
       if (!error) return data as LabLobby;
       if (error.code !== '23505') {
+        if (error.code === '23503') {
+          // The signed-in account no longer exists (deleted or recreated); the cached session is stale.
+          throw new Error('Your sign-in has expired. Sign out, then sign in again.');
+        }
         if (error.code === '42501') {
           throw new Error('You are not allowed to create labs. Sign in with your institutional account.');
         }

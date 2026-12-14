@@ -81,7 +81,20 @@ export async function restoreTeacherSession(): Promise<TeacherUser | null> {
   if (!supabase) return getTeacherSession();
 
   const { data } = await supabase.auth.getSession();
-  const user = data.session?.user;
+  let user = data.session?.user;
+  if (user) {
+    // getSession() only reads the token cached in this browser. Ask Auth whether the account
+    // still exists: a deleted or recreated account leaves a token that looks valid but whose
+    // user id is gone, and every insert then fails its foreign key to auth.users.
+    const verified = await supabase.auth.getUser();
+    const status = verified.error?.status;
+    if (status === 401 || status === 403 || status === 404) {
+      await supabase.auth.signOut({ scope: 'local' });
+      user = undefined;
+    } else if (verified.data.user) {
+      user = verified.data.user;
+    }
+  }
   const teacher = user && isValidTeacherEmail(user.email || '') ? teacherFromUser(user) : null;
   cacheTeacherSession(teacher);
   return teacher;
