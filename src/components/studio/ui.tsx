@@ -57,8 +57,13 @@ export function Dialog({
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const el = ref.current;
-    const first = el?.querySelector<HTMLElement>('[autofocus], input, textarea, button.btn-primary, button');
-    first?.focus();
+    // Focus after the opening pointer/mouse event has finished, or its default
+    // action (focusing the page) would take the focus straight back.
+    const focusTimer = setTimeout(() => {
+      if (el && !el.contains(document.activeElement)) {
+        el.querySelector<HTMLElement>('textarea, input:not([type="hidden"]):not([hidden]), button.btn-primary, button')?.focus();
+      }
+    }, 0);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
@@ -80,6 +85,7 @@ export function Dialog({
     };
     document.addEventListener('keydown', onKey, true);
     return () => {
+      clearTimeout(focusTimer);
       document.removeEventListener('keydown', onKey, true);
       previous?.focus?.();
     };

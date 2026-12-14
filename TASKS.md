@@ -13,11 +13,14 @@
 - [ ] [P2] [Feature] **Git-like Revision & File Tracker:** Version snapshot history across all students (live code inspection is done; history/diffs remain)
 - [ ] [P1] [Infra] **Shared rate limiting:** `/api/execute` and `/api/hint` limits are in-memory per server instance; move to a shared store (e.g. Upstash/Redis) for multi-instance deployments
 - [ ] [P2] [Feature] **Lab history:** Let teachers browse ended labs and export attendance/PRN lists (ended labs are currently hidden from the dashboard)
+- [ ] [P1] [Feature] **Faculty Studio drawing engine (Person A):** Replace the stand-ins in `src/lib/studio/mocks/` by pointing `src/lib/studio/host.ts` at the real store, tool registry, `WhiteboardCanvas` and `renderPage`; code and flowchart editors
+- [ ] [P2] [Quality] **Faculty Studio checks still to do:** Run the RLS policies with two real teacher accounts on Supabase, and test presentation mode on a classroom projector
 - [ ] [P2] [Quality] **Automated tests:** Add an E2E suite (teacher signup → create lab → student join → run → dashboard) and SQL policy tests for `supabase/schema.sql`
 
 ---
 
 ## ✅ Completed
+- [x] [P1] [Feature] **Faculty Studio workspace, data & delivery (Person B):** `/studio` board list and `/studio/[boardId]` workspace (teacher-only), toolbar and tool settings with per-tool memory, shortcuts with `?` panel, MathJax equation editor, page backgrounds, page management with thumbnails, IndexedDB journal + autosave with conflict handling and crash recovery, Supabase `studio_boards` / `studio_pages` with owner-only RLS and `save_studio_page`, presentation mode, PNG/PDF/JSON export and import, tests in `tests/studio-*.test.ts`
 - [x] [P1] [Design] **Simpler UI:** whiteboard theme (projector-friendly) with chalkboard dark mode, seat-map dashboard, one-field join, demo teacher account, full-screen room code; removed duplicate `TeacherAuthModal` / `JoinLabModal`
 - [x] [P1] [Bug] **Teacher and student tabs shared one saved workspace** in the same browser; workspaces are now kept per lab and role
 - [x] [P1] [Bug] **Error classifier labelled every error "syntax"**; runtime crashes are now logic, type/None misuse is conceptual

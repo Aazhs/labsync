@@ -64,6 +64,7 @@ export default function MockWhiteboardCanvas(props: WhiteboardCanvasProps) {
   const [laser, setLaser] = useState<{ x: number; y: number; t: number }[]>([]);
   const [now, setNow] = useState(0);
   const [textDraft, setTextDraft] = useState<TextDraft | null>(null);
+  const textRef = useRef<HTMLTextAreaElement>(null);
   const latest = useRef(props);
   useEffect(() => {
     latest.current = props;
@@ -99,6 +100,14 @@ export default function MockWhiteboardCanvas(props: WhiteboardCanvasProps) {
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
+
+  // Focus a new text box after the click that opened it has finished.
+  const draftId = textDraft?.id;
+  useEffect(() => {
+    if (!draftId) return;
+    const t = setTimeout(() => textRef.current?.focus(), 0);
+    return () => clearTimeout(t);
+  }, [draftId]);
 
   // Fade the laser trail.
   useEffect(() => {
@@ -351,7 +360,7 @@ export default function MockWhiteboardCanvas(props: WhiteboardCanvasProps) {
       </svg>
       {textDraft && (
         <textarea
-          autoFocus
+          ref={textRef}
           className="studio-text-draft"
           aria-label="Text on the board"
           value={textDraft.text}

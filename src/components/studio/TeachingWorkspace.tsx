@@ -119,6 +119,24 @@ export default function TeachingWorkspace({ boardId, teacher }: { boardId: strin
     [db, backend, store]
   );
 
+  /** Default ink follows the board colour (black on light pages, white on the dark board). */
+  const adaptInk = useCallback((bg: BackgroundKind) => {
+    const dark = isDarkBackground(bg);
+    const light = BACKGROUND_SPECS.dark.inkOnPage.toLowerCase();
+    setSettings((s) => {
+      let changed = false;
+      const next = { ...s };
+      for (const id of ['pen', 'pencil', 'text', 'equation', 'shape'] as ToolId[]) {
+        const c = next[id].color.toLowerCase();
+        if (dark && c === DEFAULT_INK) next[id] = { ...next[id], color: BACKGROUND_SPECS.dark.inkOnPage };
+        else if (!dark && c === light) next[id] = { ...next[id], color: DEFAULT_INK };
+        else continue;
+        changed = true;
+      }
+      return changed ? next : s;
+    });
+  }, []);
+
   // Load the board, then check for unsaved local work.
   useEffect(() => {
     let cancelled = false;
@@ -151,6 +169,7 @@ export default function TeachingWorkspace({ boardId, teacher }: { boardId: strin
       }
       setBoard(opened.board);
       store.loadBoard(opened.board, opened.pages);
+      adaptInk(opened.pages[0].background);
       if (backend.kind === 'supabase') {
         // Cache for offline reopening.
         void db.putBoard(opened.board).catch(() => {});
@@ -172,7 +191,7 @@ export default function TeachingWorkspace({ boardId, teacher }: { boardId: strin
       pmRef.current = null;
       if (pm) void pm.flushDrafts().then(() => pm.syncNow()).finally(() => pm.stop());
     };
-  }, [boardId, manager, db, backend, store, teacher.id, setBoard, startPersistence]);
+  }, [boardId, manager, db, backend, store, teacher.id, setBoard, startPersistence, adaptInk]);
 
   useEffect(() => {
     if (board) document.title = `${board.title} — Faculty Studio`;
@@ -247,8 +266,10 @@ export default function TeachingWorkspace({ boardId, teacher }: { boardId: strin
     (pageId: string) => {
       store.setActivePage(pageId);
       setSelection([]);
+      const page = store.getPage(pageId);
+      if (page) adaptInk(page.background);
     },
-    [store]
+    [store, adaptInk]
   );
 
   const addOrDuplicatePage = async (dup: boolean, sourceId?: string) => {
@@ -303,17 +324,7 @@ export default function TeachingWorkspace({ boardId, teacher }: { boardId: strin
     if (!activePage || activePage.background === bg) return;
     store.patchPage(activePage.id, { background: bg });
     pmRef.current?.markDirty(activePage.id);
-    // Default ink follows the board colour so writing stays visible.
-    const ink = BACKGROUND_SPECS[bg].inkOnPage;
-    setSettings((s) => {
-      const next = { ...s };
-      for (const id of ['pen', 'pencil', 'text', 'equation'] as ToolId[]) {
-        const c = next[id].color.toLowerCase();
-        if (isDarkBackground(bg) && c === DEFAULT_INK) next[id] = { ...next[id], color: ink };
-        if (!isDarkBackground(bg) && c === BACKGROUND_SPECS.dark.inkOnPage.toLowerCase()) next[id] = { ...next[id], color: DEFAULT_INK };
-      }
-      return next;
-    });
+    adaptInk(bg);
   };
 
   const renameBoard = (title: string) => {

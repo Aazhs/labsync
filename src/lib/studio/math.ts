@@ -8,7 +8,7 @@
 // so pages draw and export sharply without MathJax and stay editable.
 
 interface MathJaxApi {
-  tex2svgPromise(latex: string, options?: { display?: boolean }): Promise<HTMLElement>;
+  tex2svg(latex: string, options?: { display?: boolean }): HTMLElement;
   startup: { promise: Promise<void>; defaultReady(): void };
 }
 
@@ -37,7 +37,11 @@ export function loadMathJax(): Promise<MathJaxApi> {
         enableSpeech: false,
         enableBraille: false,
         enableExplorer: false,
-        enableAssistiveMml: false,
+        // The menu's settings override the options above; switch the speech and
+        // enrichment features off there too, so no speech worker is started.
+        menuOptions: {
+          settings: { enrich: false, speech: false, braille: false, collapsible: false, assistiveMml: false },
+        },
       },
       startup: {
         typeset: false,
@@ -74,6 +78,24 @@ export class LatexError extends Error {
   }
 }
 
+/**
+ * MathJax's synchronous call throws a "retry" error while it fetches extra font
+ * data; wait for that and try again. (Its promise queue can stall if an optional
+ * component fails to load, so the synchronous call is more dependable here.)
+ */
+async function tex2svgWithRetry(mj: MathJaxApi, latex: string, display: boolean): Promise<HTMLElement> {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try {
+      return mj.tex2svg(latex, { display });
+    } catch (err) {
+      const retry = (err as { retry?: Promise<unknown> }).retry;
+      if (!retry) throw err;
+      await retry;
+    }
+  }
+  throw new LatexError('Could not load the fonts for this equation.');
+}
+
 const toPx = (v: string | null) => {
   const m = /^([\d.]+)ex$/.exec(v ?? '');
   return m ? parseFloat(m[1]) * EQUATION_EX_PX : 0;
@@ -84,7 +106,7 @@ export async function renderLatex(latex: string, display = true): Promise<Render
   const source = latex.trim();
   if (!source) throw new LatexError('Type an equation first.');
   const mj = await loadMathJax();
-  const container = await mj.tex2svgPromise(source, { display });
+  const container = await tex2svgWithRetry(mj, source, display);
   const svg = container.querySelector('svg');
   if (!svg) throw new LatexError('Could not draw this equation.');
   const error = svg.querySelector('[data-mjx-error]');
