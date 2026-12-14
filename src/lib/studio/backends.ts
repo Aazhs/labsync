@@ -193,18 +193,20 @@ function isNetworkError(err: { message?: string } | null | undefined): boolean {
   return /failed to fetch|network|load failed|fetch failed|ECONNREFUSED|timeout/i.test(err?.message || '');
 }
 
-function check<T>(result: { data: T; error: { message: string } | null }, fallback: string): T {
+type DbResult = { data: unknown; error: { message: string } | null };
+
+function check<T>(result: DbResult, fallback: string): T | null {
   if (result.error) {
     if (isNetworkError(result.error)) throw new OfflineError();
     throw new Error(result.error.message || fallback);
   }
-  return result.data;
+  return result.data as T | null;
 }
 
 /** Thin wrapper so network exceptions become OfflineError too. */
-async function run<T>(fn: () => PromiseLike<{ data: T; error: { message: string } | null }>, fallback: string) {
+async function run<T = unknown>(fn: () => PromiseLike<DbResult>, fallback: string): Promise<T | null> {
   try {
-    return check(await fn(), fallback);
+    return check<T>(await fn(), fallback);
   } catch (err) {
     if (err instanceof OfflineError) throw err;
     if (isNetworkError(err as Error)) throw new OfflineError();

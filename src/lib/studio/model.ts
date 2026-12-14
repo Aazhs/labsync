@@ -312,6 +312,10 @@ export interface StudioStore {
   getActivePageId(): string | null;
   loadBoard(board: Board, pages: Page[]): void;
   getPage(pageId: string): Page | undefined;
+  /** Adds a page (e.g. a new or duplicated page) without touching history. */
+  addPage(page: Page): void;
+  /** Removes a page and its undo history. */
+  removePage(pageId: string): void;
   /** Replaces a page's non-object fields (title, background, position) without history. */
   patchPage(pageId: string, patch: Partial<Omit<Page, 'id' | 'objects'>>): void;
   /** Called after every command (including undo/redo) is committed. Returns unsubscribe. */

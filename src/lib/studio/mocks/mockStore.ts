@@ -71,6 +71,19 @@ export function createMockStore(): StudioStore {
       emitChange();
     },
     getPage: (id) => pages.get(id),
+    addPage(page) {
+      pages = new Map(pages).set(page.id, page);
+      emitChange();
+    },
+    removePage(pageId) {
+      if (!pages.has(pageId)) return;
+      pages = new Map(pages);
+      pages.delete(pageId);
+      undoStack = undoStack.filter((c) => c.pageId !== pageId);
+      redoStack = redoStack.filter((c) => c.pageId !== pageId);
+      if (activePageId === pageId) activePageId = pages.keys().next().value ?? null;
+      emitChange();
+    },
     patchPage(pageId, patch) {
       const page = pages.get(pageId);
       if (!page) return;

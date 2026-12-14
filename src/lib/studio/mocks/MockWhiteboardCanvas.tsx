@@ -58,9 +58,11 @@ export default function MockWhiteboardCanvas(props: WhiteboardCanvasProps) {
   } = props;
   const rootRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<Drag | null>(null);
-  const [, force] = useState(0);
-  const rerender = () => force((n) => n + 1);
+  // Render from a snapshot of the drag; handlers mutate dragRef between frames.
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const rerender = () => setDrag(dragRef.current ? { ...dragRef.current } : null);
   const [laser, setLaser] = useState<{ x: number; y: number; t: number }[]>([]);
+  const [now, setNow] = useState(0);
   const [textDraft, setTextDraft] = useState<TextDraft | null>(null);
   const latest = useRef(props);
   useEffect(() => {
@@ -102,8 +104,9 @@ export default function MockWhiteboardCanvas(props: WhiteboardCanvasProps) {
   useEffect(() => {
     if (!laser.length) return;
     const id = requestAnimationFrame(() => {
-      const now = performance.now();
-      setLaser((pts) => pts.filter((p) => now - p.t < LASER_FADE_MS));
+      const t = performance.now();
+      setNow(t);
+      setLaser((pts) => pts.filter((p) => t - p.t < LASER_FADE_MS));
     });
     return () => cancelAnimationFrame(id);
   }, [laser]);
@@ -278,10 +281,9 @@ export default function MockWhiteboardCanvas(props: WhiteboardCanvasProps) {
     else onEditObject?.(hit);
   };
 
-  const d = dragRef.current;
+  const d = drag;
   const moving = d?.kind === 'move' ? d : null;
   const movingIds = new Set(moving?.originals.map((o) => o.id));
-  const now = performance.now();
   const cursor =
     tool === 'pan' ? (d?.kind === 'pan' ? 'grabbing' : 'grab')
       : tool === 'select' ? 'default'

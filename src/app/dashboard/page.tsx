@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Check, Copy, ExternalLink, FlaskConical, Maximize2, Moon, Pause, Play, Plus, Square, Sun, X } from 'lucide-react';
+import { Check, Copy, ExternalLink, FlaskConical, Maximize2, Moon, Pause, Play, Plus, Presentation, Square, Sun, X } from 'lucide-react';
 import {
   effectiveStudentStatus,
   getLobbyStudents,
@@ -326,6 +326,10 @@ export default function DashboardPage() {
             <Plus size={14} />
             New lab
           </button>
+          <Link href="/studio" className="btn btn-secondary db-btn" title="Teaching boards for handwriting, code, diagrams and equations">
+            <Presentation size={14} />
+            Faculty Studio
+          </Link>
           <button
             className="btn btn-ghost db-btn"
             disabled={creatingDemo}
