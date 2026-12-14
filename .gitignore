@@ -40,3 +40,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# MathJax copied from node_modules by scripts/copy-mathjax.mjs
+/public/mathjax/

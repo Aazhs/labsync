@@ -3,11 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "node scripts/copy-mathjax.mjs",
     "dev": "next dev",
+    "prebuild": "node scripts/copy-mathjax.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:visualiser": "tsx --test tests/*.test.ts"
+    "test:visualiser": "tsx --test tests/*.test.ts",
+    "test:studio": "tsx --test tests/studio-*.test.ts"
   },
   "dependencies": {
     "@lezer/common": "^1.5.5",
