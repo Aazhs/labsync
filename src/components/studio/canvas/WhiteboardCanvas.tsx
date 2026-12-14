@@ -3,14 +3,14 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
 import dynamic from 'next/dynamic';
 import Konva from 'konva';
-import { Layer, Rect, Shape, Stage } from 'react-konva';
+import { Layer, Shape, Stage } from 'react-konva';
 import { DrawingEngine } from '@/lib/studio/DrawingEngine';
 import { createDsNode, isCircular, withValues } from '@/lib/studio/dataStructures';
 import { createFlowNode } from '@/lib/studio/flowchart';
 import {
-  boundsToBounds, cloneObjects, connectedEdges, containsBounds, edgeEndpoints, eraseStroke, hitTest, isConnectable,
+  boundsToBounds, canRotate, cloneObjects, connectedEdges, containsBounds, edgeEndpoints, eraseStroke, hitTest, isConnectable,
   isEdge, normaliseRect, objectBounds, restyleObject, setTextMeasurer, snapAngle, topmostAt, transformObject,
-  translation, unionBounds, TEXT_LINE_HEIGHT, type Affine, type Bounds, type EdgeObject,
+  IDENTITY, rotateObject, translation, unionBounds, TEXT_LINE_HEIGHT, type Affine, type Bounds, type EdgeObject,
 } from '@/lib/studio/geometry';
 import { CODE_STARTERS, codeLayout } from '@/lib/studio/highlight';
 import {
@@ -50,6 +50,7 @@ type Gesture =
   | { kind: 'pinch'; distance: number; centre: Point }
   | { kind: 'move'; pointerId: number; start: Point; ids: string[] }
   | { kind: 'resize'; pointerId: number; corner: Corner; from: Bounds; ids: string[] }
+  | { kind: 'rotate'; pointerId: number; centre: Point; startAngle: number; ids: string[] }
   | { kind: 'marquee'; pointerId: number; start: Point; base: string[] }
   | { kind: 'erase'; pointerId: number; last: Point }
   | { kind: 'shape'; pointerId: number; start: Point }
@@ -84,11 +85,12 @@ const hasLabelEditor = (o: CanvasObject): o is LabelTarget =>
 /** Tools that place pieces on click and connect them by dragging between them. */
 const isPlacementTool = (t: string) => t === 'flowchart' || t === 'dataStructure';
 
-const PAGE_COLOURS = { plain: '#ffffff', dots: '#ffffff', grid: '#ffffff', ruled: '#ffffff', dark: '#1d2422' } as const;
 const SELECTION = '#2450d6';
 const LASER = '#ff2e2e';
 const LASER_FADE_MS = 900;
 const HANDLE_PX = 9;
+/** Distance (screen px) of the rotation knob above the selection. */
+const ROTATE_HANDLE_OFFSET = 24;
 const CLIPBOARD_TYPE = 'faculty-studio/objects';
 /** Objects copied in this tab; also put on the system clipboard as JSON for other tabs. */
 let clipboard: CanvasObject[] = [];
@@ -102,13 +104,21 @@ export default function WhiteboardCanvas({
   page,
   activeTool,
   toolSettings,
-  readOnly = false,
+  viewport: viewportProp,
+  readOnly: readOnlyProp = false,
+  allowedTools,
   onCommand,
   onViewportChange,
+  selection: selectionProp,
   onSelectionChange,
   onToolChange,
+  onEditObject,
+  onPlace,
+  onLiveStroke,
   ref,
 }: WhiteboardCanvasProps & { ref?: Ref<WhiteboardCanvasHandle> }) {
+  // Presentation mode is read-only but can still allow a few tools (laser, pen).
+  const readOnly = readOnlyProp && !allowedTools?.includes(activeTool);
   const wrapRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<Konva.Stage>(null);
   const liveLayerRef = useRef<Konva.Layer>(null);
@@ -134,9 +144,9 @@ export default function WhiteboardCanvas({
 
   const [selected, setSelectedState] = useState<string[]>([]);
   const selectedRef = useRef<string[]>([]);
-  const [preview, setPreviewState] = useState<{ ids: Set<string>; affine: Affine } | null>(null);
-  const previewRef = useRef<{ ids: Set<string>; affine: Affine } | null>(null);
-  const setPreview = useCallback((p: { ids: Set<string>; affine: Affine } | null) => {
+  const [preview, setPreviewState] = useState<{ ids: Set<string>; affine: Affine; rotate?: { centre: Point; angle: number } } | null>(null);
+  const previewRef = useRef<{ ids: Set<string>; affine: Affine; rotate?: { centre: Point; angle: number } } | null>(null);
+  const setPreview = useCallback((p: { ids: Set<string>; affine: Affine; rotate?: { centre: Point; angle: number } } | null) => {
     previewRef.current = p;
     setPreviewState(p);
   }, []);
@@ -173,9 +183,13 @@ export default function WhiteboardCanvas({
   }, []);
 
   // Latest props for the native event handlers, which are bound once.
-  const propsRef = useRef({ page, activeTool, toolSettings, readOnly, onCommand, onViewportChange, onToolChange });
+  const propsRef = useRef({
+    page, activeTool, toolSettings, readOnly, onCommand, onViewportChange, onToolChange, onEditObject, onPlace, onLiveStroke,
+  });
   useEffect(() => {
-    propsRef.current = { page, activeTool, toolSettings, readOnly, onCommand, onViewportChange, onToolChange };
+    propsRef.current = {
+      page, activeTool, toolSettings, readOnly, onCommand, onViewportChange, onToolChange, onEditObject, onPlace, onLiveStroke,
+    };
     editingRef.current = editing;
   });
 
@@ -231,14 +245,23 @@ export default function WhiteboardCanvas({
   // ─── Drawing engine ────────────────────────────────────────────────────────
 
   const engineRef = useRef<DrawingEngine | null>(null);
+  const liveReportedAt = useRef(0);
   useEffect(() => {
     const engine = new DrawingEngine({
       toWorld,
       onFrame: (live) => {
         liveRef.current = live;
         liveLayerRef.current?.batchDraw();
+        // Crash recovery: hand the unfinished stroke to the host a few times a second.
+        const now = performance.now();
+        if (live && now - liveReportedAt.current > 250) {
+          liveReportedAt.current = now;
+          propsRef.current.onLiveStroke?.(live);
+        }
       },
       onCommit: (stroke) => {
+        liveReportedAt.current = 0;
+        propsRef.current.onLiveStroke?.(null);
         const current = propsRef.current.page;
         const committed = { ...stroke, z: nextZ(current) };
         pendingRef.current = committed;
@@ -445,7 +468,10 @@ export default function WhiteboardCanvas({
   const openEditor = useCallback(
     (o: CanvasObject): boolean => {
       if (o.locked || propsRef.current.readOnly) return false;
-      if (o.type === 'text') startTextEdit(o, false);
+      if (o.type === 'equation') {
+        if (!propsRef.current.onEditObject) return false;
+        propsRef.current.onEditObject(o);
+      } else if (o.type === 'text') startTextEdit(o, false);
       else if (o.type === 'code') startCodeEdit(o, false);
       else if (hasLabelEditor(o)) {
         setEditorViewport(viewportRef.current);
@@ -562,10 +588,33 @@ export default function WhiteboardCanvas({
   // Tell the host what's selected (for the properties panel). Ids that no longer exist,
   // e.g. after an undo, drop out here.
   const liveSelected = useMemo(() => selected.filter((id) => byId.has(id)), [selected, byId]);
-  const selectedList = useMemo(() => liveSelected.map((id) => byId.get(id)!), [liveSelected, byId]);
+  const reportedSelection = useRef('');
   useEffect(() => {
-    onSelectionChange?.(selectedList);
-  }, [selectedList, onSelectionChange]);
+    const key = liveSelected.join(',');
+    if (key === reportedSelection.current) return;
+    reportedSelection.current = key;
+    onSelectionChange?.(liveSelected);
+  }, [liveSelected, onSelectionChange]);
+
+  // The host can set the selection too (e.g. after inserting an equation, or clearing it).
+  const [selectionFor, setSelectionFor] = useState(selectionProp);
+  if (selectionProp !== selectionFor) {
+    setSelectionFor(selectionProp);
+    if (selectionProp && selectionProp.join(',') !== selected.join(',')) setSelectedState(selectionProp);
+  }
+  useEffect(() => {
+    if (selectionProp && selectionProp.join(',') !== selectedRef.current.join(',')) {
+      selectedRef.current = selectionProp;
+      reportedSelection.current = selectionProp.join(',');
+    }
+  }, [selectionProp]);
+
+  // Controlled viewport: follow the host's pans and zooms (zoom buttons, fit, presentation).
+  useEffect(() => {
+    const v = viewportProp;
+    const cur = viewportRef.current;
+    if (v && (v.x !== cur.x || v.y !== cur.y || v.scale !== cur.scale)) applyViewport(v);
+  }, [viewportProp, applyViewport]);
   useEffect(() => {
     if (liveSelected.length !== selected.length) selectedRef.current = liveSelected;
   }, [liveSelected, selected.length]);
@@ -603,6 +652,18 @@ export default function WhiteboardCanvas({
         if (Math.abs(screen.x - c.x) <= HANDLE_PX && Math.abs(screen.y - c.y) <= HANDLE_PX) return { corner, bounds: b };
       }
       return null;
+    };
+
+    /** The rotation handle, if the pointer is on it (only when everything selected can rotate). */
+    const rotateHandleAt = (screen: Point): { centre: Point } | null => {
+      const ids = selectedRef.current;
+      const objs = ids.map((id) => byIdRef.current.get(id));
+      if (!ids.length || objs.some((o) => !o || !canRotate(o) || o.locked)) return null;
+      const b = selectionBounds(ids);
+      if (!b) return null;
+      const top = worldToScreen(viewportRef.current, { x: b.x + b.width / 2, y: b.y - 4 / scale() });
+      if (Math.hypot(screen.x - top.x, screen.y - (top.y - ROTATE_HANDLE_OFFSET)) > HANDLE_PX + 2) return null;
+      return { centre: { x: b.x + b.width / 2, y: b.y + b.height / 2 } };
     };
 
     // ── Eraser ──
@@ -672,7 +733,9 @@ export default function WhiteboardCanvas({
       }
       return {
         id: 'draft', type: 'shape', shape: kind, x: start.x, y: start.y, width: w, height: h, rotation: 0, z: 0,
-        locked: false, stroke: s.color, strokeWidth: s.size, fill: kind === 'line' || kind === 'arrow' ? null : s.fill,
+        locked: false, stroke: s.color, fill: kind === 'line' || kind === 'arrow' ? null : s.fill,
+        // A filled shape can drop its outline; an unfilled one always keeps it.
+        strokeWidth: s.outline === false && s.fill && kind !== 'line' && kind !== 'arrow' ? 0 : s.size,
         opacity: s.opacity,
       };
     };
@@ -769,8 +832,13 @@ export default function WhiteboardCanvas({
       else if (activeTool === 'select') {
         if (g.kind === 'move') cursor = 'move';
         else if (g.kind === 'resize') cursor = g.corner === 'nw' || g.corner === 'se' ? 'nwse-resize' : 'nesw-resize';
+        else if (g.kind === 'rotate') cursor = 'grabbing';
         else if (screen && world) {
           const corner = cornerAt(screen);
+          if (!corner && rotateHandleAt(screen)) {
+            el.style.cursor = 'grab';
+            return;
+          }
           if (corner) cursor = corner.corner === 'nw' || corner.corner === 'se' ? 'nwse-resize' : 'nesw-resize';
           else if (topmostAt(propsRef.current.page.objects, world, 4 / scale(), byIdRef.current)) cursor = 'move';
         }
@@ -853,6 +921,12 @@ export default function WhiteboardCanvas({
       switch (activeTool) {
         case 'select': {
           capture();
+          const rot = rotateHandleAt(screen);
+          if (rot) {
+            const startAngle = (Math.atan2(world.y - rot.centre.y, world.x - rot.centre.x) * 180) / Math.PI;
+            gestureRef.current = { kind: 'rotate', pointerId: e.pointerId, centre: rot.centre, startAngle, ids: selectedRef.current };
+            break;
+          }
           const corner = cornerAt(screen);
           if (corner) {
             gestureRef.current = { kind: 'resize', pointerId: e.pointerId, corner: corner.corner, from: corner.bounds, ids: selectedRef.current };
@@ -894,6 +968,13 @@ export default function WhiteboardCanvas({
           const hit = topmostAt(page.objects, world, 4 / scale(), byIdRef.current);
           if (hit?.type === 'text') startTextEdit(hit, false);
           else newTextAt(world);
+          break;
+        }
+        case 'equation': {
+          e.preventDefault();
+          const hit = topmostAt(page.objects, world, 4 / scale(), byIdRef.current);
+          if (hit?.type === 'equation') propsRef.current.onEditObject?.(hit);
+          else propsRef.current.onPlace?.('equation', world);
           break;
         }
         case 'laser':
@@ -968,6 +1049,13 @@ export default function WhiteboardCanvas({
           if (e.pointerId !== g.pointerId) return;
           setPreview({ ids: new Set(g.ids), affine: translation(world.x - g.start.x, world.y - g.start.y) });
           return;
+        case 'rotate': {
+          if (e.pointerId !== g.pointerId) return;
+          let angle = (Math.atan2(world.y - g.centre.y, world.x - g.centre.x) * 180) / Math.PI - g.startAngle;
+          if (e.shiftKey) angle = Math.round(angle / 15) * 15;
+          setPreview({ ids: new Set(g.ids), affine: IDENTITY, rotate: { centre: g.centre, angle } });
+          return;
+        }
         case 'resize': {
           if (e.pointerId !== g.pointerId) return;
           const f = g.from;
@@ -1051,6 +1139,16 @@ export default function WhiteboardCanvas({
           if (e.type !== 'pointercancel' && (dx !== 0 || dy !== 0)) {
             const objs = g.ids.map((id) => byIdRef.current.get(id)).filter((o): o is CanvasObject => !!o);
             updateObjects(objs, objs.map((o) => transformObject(o, translation(dx, dy))));
+          }
+          break;
+        }
+        case 'rotate': {
+          const p = previewRef.current;
+          setPreview(null);
+          if (p?.rotate && p.rotate.angle && e.type !== 'pointercancel') {
+            const { centre, angle } = p.rotate;
+            const objs = g.ids.map((id) => byIdRef.current.get(id)).filter((o): o is CanvasObject => !!o);
+            updateObjects(objs, objs.map((o) => rotateObject(o, centre, angle)));
           }
           break;
         }
@@ -1282,8 +1380,12 @@ export default function WhiteboardCanvas({
     }
     if (editing && !editing.isNew) objs = objs.filter((o) => o.id !== editing.object.id);
     if (codeEdit && !codeEdit.isNew) objs = objs.filter((o) => o.id !== codeEdit.object.id);
+    // A rotation in progress is shown by drawing the rotated objects directly (cheap: the
+    // stroke outlines are cached by their points, which rotation keeps).
+    const rot = preview?.rotate;
+    if (rot) objs = objs.map((o) => (preview.ids.has(o.id) ? rotateObject(o, rot.centre, rot.angle) : o));
     return objs;
-  }, [page.objects, erase, editing, codeEdit]);
+  }, [page.objects, erase, editing, codeEdit, preview]);
 
   // What connectors attach to, with any move/resize preview applied so they follow live.
   const edgeById = useMemo(() => {
@@ -1297,15 +1399,22 @@ export default function WhiteboardCanvas({
   }, [byId, preview]);
 
   // Selection outlines for the interaction layer, with any move/resize preview applied.
-  const overlayRef = useRef<{ boxes: Bounds[]; group: Bounds | null; marquee: Bounds | null }>({ boxes: [], group: null, marquee: null });
+  const overlayRef = useRef<{ boxes: Bounds[]; group: Bounds | null; marquee: Bounds | null; rotatable: boolean }>({
+    boxes: [], group: null, marquee: null, rotatable: false,
+  });
   useEffect(() => {
+    const rot = preview?.rotate;
     const boxes = liveSelected.map((id) => {
-      const b = objectBounds(byId.get(id)!, byId);
+      const o = byId.get(id)!;
+      if (rot && preview.ids.has(id)) return objectBounds(rotateObject(o, rot.centre, rot.angle), byId);
+      const b = objectBounds(o, byId);
       if (!preview?.ids.has(id)) return b;
       const a = preview.affine;
       return { x: b.x * a.sx + a.tx, y: b.y * a.sy + a.ty, width: b.width * a.sx, height: b.height * a.sy };
     });
-    overlayRef.current = { boxes, group: unionBounds(boxes), marquee };
+    const rotatable =
+      activeTool === 'select' && !readOnly && liveSelected.length > 0 && liveSelected.every((id) => { const o = byId.get(id)!; return canRotate(o) && !o.locked; });
+    overlayRef.current = { boxes, group: unionBounds(boxes), marquee, rotatable };
     uiLayerRef.current?.batchDraw();
   });
 
@@ -1374,15 +1483,10 @@ export default function WhiteboardCanvas({
         userSelect: 'none',
         WebkitUserSelect: 'none',
         overscrollBehavior: 'none',
-        background: PAGE_COLOURS[page.background],
       }}
     >
       {size.width > 0 && size.height > 0 && (
         <Stage ref={stageRef} width={size.width} height={size.height} listening={false}>
-          <Layer listening={false}>
-            {/* Background patterns (dots, grid, ruled) are drawn here by Person B's Background (B5.2). */}
-            <Rect x={-1e5} y={-1e5} width={2e5} height={2e5} fill={PAGE_COLOURS[page.background]} />
-          </Layer>
           <Layer listening={false}>
             {displayed.map((o) => (
               <ObjectNode
@@ -1390,7 +1494,7 @@ export default function WhiteboardCanvas({
                 object={o}
                 byId={isEdge(o) ? edgeById : undefined}
                 fonts={fonts}
-                preview={preview?.ids.has(o.id) ? preview.affine : undefined}
+                preview={preview && !preview.rotate && preview.ids.has(o.id) ? preview.affine : undefined}
               />
             ))}
           </Layer>
@@ -1419,7 +1523,7 @@ export default function WhiteboardCanvas({
               sceneFunc={(context) => {
                 const ctx = context._context;
                 const k = 1 / viewportRef.current.scale;
-                const { boxes, group, marquee: box } = overlayRef.current;
+                const { boxes, group, marquee: box, rotatable } = overlayRef.current;
                 const { activeTool, toolSettings } = propsRef.current;
 
                 // Selection: a thin outline per object, and handles around the whole group.
@@ -1440,6 +1544,18 @@ export default function WhiteboardCanvas({
                   for (const [cx, cy] of [[g.x, g.y], [g.x + g.w, g.y], [g.x + g.w, g.y + g.h], [g.x, g.y + g.h]]) {
                     ctx.fillRect(cx - hs / 2, cy - hs / 2, hs, hs);
                     ctx.strokeRect(cx - hs / 2, cy - hs / 2, hs, hs);
+                  }
+                  if (rotatable) {
+                    // Rotation handle: a round knob above the top edge.
+                    const rx = g.x + g.w / 2, ry = g.y - ROTATE_HANDLE_OFFSET * k;
+                    ctx.beginPath();
+                    ctx.moveTo(rx, g.y);
+                    ctx.lineTo(rx, ry + 5 * k);
+                    ctx.stroke();
+                    ctx.beginPath();
+                    ctx.arc(rx, ry, 5 * k, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.stroke();
                   }
                 }
                 if (box) {

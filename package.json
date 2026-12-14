@@ -3,11 +3,14 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "node scripts/copy-mathjax.mjs",
     "dev": "next dev",
+    "prebuild": "node scripts/copy-mathjax.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:visualiser": "tsx --test tests/*.test.ts"
+    "test:visualiser": "tsx --test tests/*.test.ts",
+    "test:studio": "tsx --test tests/studio-*.test.ts"
   },
   "dependencies": {
     "@lezer/common": "^1.5.5",
@@ -45,6 +48,7 @@
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.3.6",
+    "fake-indexeddb": "^6.2.9",
     "tailwindcss": "^4",
     "tsx": "^4.23.15",
     "typescript": "^5"

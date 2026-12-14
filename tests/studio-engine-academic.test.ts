@@ -161,7 +161,7 @@ test('a board survives a save/load round trip through JSON unchanged', async () 
   const { createStudioStore } = await import('../src/lib/studio/store');
   const store = createStudioStore();
   const original = fixtureBoard();
-  store.getState().loadBoard(original);
+  store.loadBoard(original.board, original.pages);
   const pageId = original.pages[0].id;
   // Make a few edits of different kinds, then save and reload.
   const commands = [
@@ -170,11 +170,13 @@ test('a board survives a save/load round trip through JSON unchanged', async () 
   ];
   const saved: string[] = [];
   store.onCommitted((c) => saved.push(JSON.stringify(c)));
-  for (const c of commands) store.getState().applyCommand(c);
-  const json = JSON.stringify(store.getState().doc);
+  for (const c of commands) store.applyCommand(c);
+  const docOf = (s: typeof store) => ({ board: original.board, pages: original.board.pageIds.map((id) => s.getPage(id)!) });
+  const json = JSON.stringify(docOf(store));
   const reloaded = createStudioStore();
-  reloaded.getState().loadBoard(JSON.parse(json));
-  assert.deepEqual(reloaded.getState().doc, store.getState().doc);
+  const parsed = JSON.parse(json);
+  reloaded.loadBoard(parsed.board, parsed.pages);
+  assert.deepEqual(docOf(reloaded), docOf(store));
   // Every command the autosave hears is plain JSON too.
   assert.deepEqual(saved.map((s) => JSON.parse(s)), JSON.parse(JSON.stringify(commands)));
 });

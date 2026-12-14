@@ -10,15 +10,18 @@ import { strokePath } from '@/lib/studio/strokes';
  * new objects), so caching by identity is safe: each outline is generated once.
  */
 
-const pathCache = new WeakMap<StrokeObject, Path2D>();
+// Keyed by the points array, which moves and rotations keep, so dragging or rotating a
+// stroke reuses its outline; the style key catches restyles that change the outline.
+const pathCache = new WeakMap<StrokeObject['points'], { key: string; path: Path2D }>();
 
 export function strokePath2D(stroke: StrokeObject): Path2D {
-  let path = pathCache.get(stroke);
-  if (!path) {
-    path = new Path2D(strokePath(stroke, true));
-    pathCache.set(stroke, path);
+  const key = `${stroke.tool}|${stroke.size}|${stroke.preset}|${stroke.pressure}`;
+  let entry = pathCache.get(stroke.points);
+  if (!entry || entry.key !== key) {
+    entry = { key, path: new Path2D(strokePath(stroke, true)) };
+    pathCache.set(stroke.points, entry);
   }
-  return path;
+  return entry.path;
 }
 
 let grain: CanvasPattern | null | undefined;

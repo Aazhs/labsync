@@ -79,4 +79,10 @@ export class HistoryManager {
     this.undoStacks.clear();
     this.redoStacks.clear();
   }
+
+  /** Forgets one page's history (the page was deleted). */
+  clearPage(pageId: string): void {
+    this.undoStacks.delete(pageId);
+    this.redoStacks.delete(pageId);
+  }
 }

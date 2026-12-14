@@ -160,7 +160,48 @@ export function connectedEdges(objects: CanvasObject[], ids: Set<string>): EdgeO
   );
 }
 
+// ─── Rotation ───────────────────────────────────────────────────────────────
+
+/** Rotates `p` around `c` by `deg` degrees (clockwise on screen, like Konva). */
+export function rotatePoint(p: Point, c: Point, deg: number): Point {
+  if (!deg) return { x: p.x, y: p.y };
+  const r = (deg * Math.PI) / 180;
+  const cos = Math.cos(r), sin = Math.sin(r);
+  const dx = p.x - c.x, dy = p.y - c.y;
+  return { x: c.x + dx * cos - dy * sin, y: c.y + dx * sin + dy * cos };
+}
+
+/**
+ * Objects that can be rotated. Flowchart steps, data-structure pieces and connectors
+ * stay upright so connectors keep meeting their sides cleanly.
+ */
+export function canRotate(o: CanvasObject): boolean {
+  return o.type === 'stroke' || o.type === 'shape' || o.type === 'text' || o.type === 'code' || o.type === 'equation';
+}
+
+/** Rotates an object rigidly around `c`: its origin moves and its own rotation grows. */
+export function rotateObject<T extends CanvasObject>(o: T, c: Point, deg: number): T {
+  if (!deg || !canRotate(o)) return o;
+  const origin = rotatePoint(o, c, deg);
+  const rotation = (((o.rotation + deg) % 360) + 360) % 360;
+  return { ...o, x: origin.x, y: origin.y, rotation: Math.abs(rotation - 360) < 1e-9 ? 0 : rotation };
+}
+
+/** Axis-aligned bounds, including rotation (the box around the rotated object). */
 export function objectBounds(o: CanvasObject, byId?: Map<string, CanvasObject>): Bounds {
+  const b = localBounds(o, byId);
+  if (!o.rotation || isEdge(o)) return b;
+  const c = { x: o.x, y: o.y };
+  const pts = [
+    { x: b.x, y: b.y }, { x: b.x + b.width, y: b.y }, { x: b.x + b.width, y: b.y + b.height }, { x: b.x, y: b.y + b.height },
+  ].map((p) => rotatePoint(p, c, o.rotation));
+  const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+  const x = Math.min(...xs), y = Math.min(...ys);
+  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+}
+
+/** Bounds ignoring rotation (the object's own frame, in world units). */
+function localBounds(o: CanvasObject, byId?: Map<string, CanvasObject>): Bounds {
   switch (o.type) {
     case 'stroke':
       return strokeBounds(o);
@@ -174,8 +215,6 @@ export function objectBounds(o: CanvasObject, byId?: Map<string, CanvasObject>):
       const size = textSize(o.text, o.fontSize);
       return { x: o.x, y: o.y, width: o.width ?? size.width, height: size.height };
     }
-    case 'equation':
-      return { x: o.x, y: o.y, width: Math.max(60, o.latex.length * o.fontSize * 0.35), height: o.fontSize * 2 };
     case 'flowEdge':
     case 'dsEdge': {
       const g = edgeEndpoints(o, byId);
@@ -283,13 +322,15 @@ function hitStroke(s: StrokeObject, p: Point, tol: number): boolean {
 
 /** True when `p` (world) touches the object. `tol` is extra reach in world units. */
 export function hitTest(o: CanvasObject, p: Point, tol: number, byId?: Map<string, CanvasObject>): boolean {
-  if (o.type === 'stroke') return hitStroke(o, p, tol);
-  if (o.type === 'shape') return hitShape(o, p, tol);
   if (o.type === 'flowEdge' || o.type === 'dsEdge') {
     const g = edgeEndpoints(o, byId);
     return !!g && distanceToSegment(p, g.from, g.to) <= 3 + tol;
   }
-  const b = objectBounds(o, byId);
+  // Test in the object's own (unrotated) frame.
+  if (o.rotation) p = rotatePoint(p, o, -o.rotation);
+  if (o.type === 'stroke') return hitStroke(o, p, tol);
+  if (o.type === 'shape') return hitShape(o, p, tol);
+  const b = localBounds(o, byId);
   return p.x >= b.x - tol && p.y >= b.y - tol && p.x <= b.x + b.width + tol && p.y <= b.y + b.height + tol;
 }
 
@@ -338,8 +379,11 @@ export function transformObject<T extends CanvasObject>(o: T, a: Affine): T {
       return { ...moved, points: o.points.map(([x, y, p]) => [x * a.sx, y * a.sy, p] as StrokePoint) } as T;
     case 'text':
       return { ...moved, fontSize: Math.max(4, o.fontSize * Math.sqrt(a.sx * a.sy)), width: o.width === null ? null : o.width * a.sx } as T;
-    case 'equation':
-      return { ...moved, fontSize: Math.max(4, o.fontSize * Math.sqrt(a.sx * a.sy)) } as T;
+    case 'equation': {
+      // Equations keep their proportions, like an image.
+      const k = Math.sqrt(Math.abs(a.sx * a.sy));
+      return { ...moved, width: Math.max(4, o.width * k), height: Math.max(4, o.height * k) } as T;
+    }
     case 'code': {
       // Code keeps its proportions: the font scales and the box re-fits the code.
       const fontSize = Math.max(6, o.fontSize * Math.sqrt(a.sx * a.sy));
@@ -362,15 +406,18 @@ export function transformObject<T extends CanvasObject>(o: T, a: Affine): T {
  */
 export function eraseStroke(s: StrokeObject, centre: Point, radius: number): StrokeObject[] | null {
   const reach = radius + s.size / 2;
-  const b = strokeBounds(s);
+  const b = objectBounds(s);
   if (centre.x < b.x - radius || centre.y < b.y - radius || centre.x > b.x + b.width + radius || centre.y > b.y + b.height + radius) {
     return null;
   }
   // Work in world space, adding points along long segments so a fast line can't slip past the eraser.
   const step = Math.max(0.5, radius / 2);
   const dense: StrokePoint[] = [];
+  // A rotated stroke is worked on in world space; its pieces come out with the rotation baked in.
+  const rad = (s.rotation * Math.PI) / 180;
+  const cos = Math.cos(rad), sin = Math.sin(rad);
   s.points.forEach(([x, y, p], i) => {
-    const wx = x + s.x, wy = y + s.y;
+    const wx = s.x + x * cos - y * sin, wy = s.y + x * sin + y * cos;
     if (i > 0) {
       const [px, py, pp] = dense[dense.length - 1];
       const n = Math.floor(Math.hypot(wx - px, wy - py) / step);
@@ -389,7 +436,7 @@ export function eraseStroke(s: StrokeObject, centre: Point, radius: number): Str
   let run: StrokePoint[] = [];
   const flush = () => {
     // A lone leftover point is erasing debris, not a dot the teacher made.
-    if (run.length >= 2) pieces.push(normaliseStroke({ ...s, id: newId(), x: 0, y: 0, points: run }));
+    if (run.length >= 2) pieces.push(normaliseStroke({ ...s, id: newId(), x: 0, y: 0, rotation: 0, points: run }));
     run = [];
   };
   dense.forEach((pt, i) => (inside[i] ? flush() : run.push(pt)));
@@ -420,7 +467,7 @@ export function restyleObject<T extends CanvasObject>(o: T, patch: StylePatch): 
     case 'text':
       return { ...o, ...(has('color') && { color: patch.color! }), ...(has('fontSize') && { fontSize: patch.fontSize! }) };
     case 'equation':
-      return { ...o, ...(has('color') && { color: patch.color! }), ...(has('fontSize') && { fontSize: patch.fontSize! }) };
+      return { ...o, ...(has('color') && { color: patch.color! }) };
     case 'code': {
       const fontSize = patch.fontSize ?? o.fontSize;
       const layout = codeLayout(o.code, fontSize);

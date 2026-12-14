@@ -1,4 +1,4 @@
-import { STUDIO_SCHEMA_VERSION, type BoardDocument, type Page } from './model';
+import { SCHEMA_VERSION, type BoardDocument, type BoardFile, type Page } from './model';
 
 /**
  * A sample board with one of every object type. Shared by both halves' tests and by
@@ -13,7 +13,7 @@ export function fixtureBoard(): BoardDocument {
     boardId,
     title: 'Linked lists',
     position: 0,
-    background: 'plain',
+    background: 'grid',
     revision: 0,
     objects: [
       {
@@ -42,7 +42,11 @@ export function fixtureBoard(): BoardDocument {
         ...base, id: 'o-flowedge', type: 'flowEdge', x: 0, y: 0, z: 9,
         from: { objectId: 'o-flow1' }, to: { objectId: 'o-flow2' }, label: '',
       },
-      { ...base, id: 'o-eq', type: 'equation', x: 640, y: 320, z: 10, latex: 'T(n) = \\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}', fontSize: 22, color: '#17171a' },
+      {
+        ...base, id: 'o-eq', type: 'equation', x: 640, y: 320, z: 10, latex: 'x^2',
+        svg: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="24" viewBox="0 0 40 24"><text x="0" y="18" font-size="18">x²</text></svg>',
+        width: 40, height: 24, color: '#17171a',
+      },
     ],
   };
 
@@ -50,12 +54,11 @@ export function fixtureBoard(): BoardDocument {
 
   return {
     board: {
-      schemaVersion: STUDIO_SCHEMA_VERSION,
       id: boardId,
       ownerId: 'fixture-teacher',
       title: 'Introduction to Linked Lists',
       pageIds: [page1.id, page2.id],
-      settings: { background: 'plain' },
+      settings: { defaultBackground: 'plain' },
       revision: 0,
       createdAt: '2026-12-14T00:00:00.000Z',
       updatedAt: '2026-12-14T00:00:00.000Z',
@@ -69,16 +72,21 @@ export function emptyBoard(id = 'scratch-board'): BoardDocument {
   const pageId = `${id}-page-1`;
   return {
     board: {
-      schemaVersion: STUDIO_SCHEMA_VERSION,
       id,
       ownerId: 'local',
       title: 'Untitled board',
       pageIds: [pageId],
-      settings: { background: 'plain' },
+      settings: { defaultBackground: 'plain' },
       revision: 0,
       createdAt: new Date(0).toISOString(),
       updatedAt: new Date(0).toISOString(),
     },
     pages: [{ id: pageId, boardId: id, title: 'Page 1', position: 0, background: 'plain', revision: 0, objects: [] }],
   };
+}
+
+/** The fixture board as an exported JSON file. */
+export function fixtureBoardFile(): BoardFile {
+  const { board, pages } = fixtureBoard();
+  return { schemaVersion: SCHEMA_VERSION, app: 'labsync-faculty-studio', exportedAt: board.updatedAt, board, pages };
 }

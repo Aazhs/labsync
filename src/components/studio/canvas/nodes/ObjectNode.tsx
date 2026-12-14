@@ -7,7 +7,7 @@ import type { Affine } from '@/lib/studio/geometry';
 import { TEXT_LINE_HEIGHT } from '@/lib/studio/geometry';
 import type { CanvasObject, ShapeObject, StrokeObject, TextObject } from '@/lib/studio/model';
 import { paintStroke, strokePath2D } from './StrokeNode';
-import PlaceholderNode from './PlaceholderNode';
+import EquationBody from './EquationBody';
 import { CodeBody, DsBody, EdgeBody, FlowBody, type Fonts } from './AcademicNodes';
 
 export type { Fonts } from './AcademicNodes';
@@ -111,13 +111,11 @@ function ObjectNode({ object, preview, byId, fonts }: Props) {
     case 'flowNode':
       body = <FlowBody node={object} fonts={fonts} />;
       break;
+    case 'equation':
+      body = <EquationBody equation={object} />;
+      break;
     default:
-      // Equations are Person B's (task B5.1); until then they show as a placeholder.
-      return (
-        <Group x={x - object.x} y={y - object.y}>
-          <PlaceholderNode object={object} />
-        </Group>
-      );
+      return null;
   }
   return (
     <Group

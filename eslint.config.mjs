@@ -17,6 +17,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // MathJax copied from node_modules by scripts/copy-mathjax.mjs
+    "public/mathjax/**",
   ]),
 ]);
 

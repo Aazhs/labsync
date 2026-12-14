@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fixtureBoard, emptyBoard } from '../src/lib/studio/fixtures';
 import {
-  boundsToBounds, cloneObjects, containsBounds, eraseStroke, hitTest, objectBounds, restyleObject, snapAngle, topmostAt,
-  transformObject, translation,
+  boundsToBounds, canRotate, cloneObjects, containsBounds, eraseStroke, hitTest, objectBounds, restyleObject, rotateObject,
+  rotatePoint, snapAngle, topmostAt, transformObject, translation,
 } from '../src/lib/studio/geometry';
 import { HistoryManager, invertCommand } from '../src/lib/studio/HistoryManager';
 import type { CanvasObject, Command, ShapeObject, StrokeObject, StrokePoint, TextObject } from '../src/lib/studio/model';
@@ -43,8 +43,8 @@ test('inverting a command twice gives it back, and batches invert in reverse ord
 
 test('undo then redo returns exactly the same page for add, update, remove and batch', () => {
   const store = createStudioStore();
-  store.getState().loadBoard(fixtureBoard());
-  const snapshots = () => store.getState().doc!.pages[0];
+  (() => { const d = fixtureBoard(); store.loadBoard(d.board, d.pages); })();
+  const snapshots = () => store.getPage(store.getActivePageId()!)!;
   const start = snapshots();
   const pageId = start.id;
   const s = start.objects[0] as StrokeObject;
@@ -56,19 +56,19 @@ test('undo then redo returns exactly the same page for add, update, remove and b
   ];
   const after: unknown[] = [];
   for (const c of cmds) {
-    store.getState().applyCommand(c);
+    store.applyCommand(c);
     after.push(snapshots());
   }
   for (let i = cmds.length - 1; i >= 0; i--) {
-    store.getState().undo();
+    store.undo();
     assert.deepEqual(snapshots().objects, i === 0 ? start.objects : (after[i - 1] as typeof start).objects);
   }
-  assert.equal(store.getState().canUndo, false);
+  assert.equal(store.canUndo(), false);
   for (let i = 0; i < cmds.length; i++) {
-    store.getState().redo();
+    store.redo();
     assert.deepEqual(snapshots().objects, (after[i] as typeof start).objects);
   }
-  assert.equal(store.getState().canRedo, false);
+  assert.equal(store.canRedo(), false);
 });
 
 test('a new action clears redo, history is per page, and undo is capped', () => {
@@ -89,13 +89,13 @@ test('a new action clears redo, history is per page, and undo is capped', () => 
 
 test('undo notifies autosave listeners too', () => {
   const store = createStudioStore();
-  store.getState().loadBoard(emptyBoard());
-  const pageId = store.getState().activePageId!;
+  (() => { const d = emptyBoard(); store.loadBoard(d.board, d.pages); })();
+  const pageId = store.getActivePageId()!;
   const heard: string[] = [];
   store.onCommitted((c) => heard.push(c.kind));
-  store.getState().applyCommand({ kind: 'add', pageId, objects: [stroke([[0, 0], [5, 5]])] });
-  store.getState().undo();
-  store.getState().redo();
+  store.applyCommand({ kind: 'add', pageId, objects: [stroke([[0, 0], [5, 5]])] });
+  store.undo();
+  store.redo();
   assert.deepEqual(heard, ['add', 'remove', 'add']);
 });
 
@@ -226,4 +226,49 @@ test('applying a batch command erases and adds in one step', () => {
   });
   assert.equal(after.objects.length, 2);
   assert.ok(!after.objects.some((o) => o.id === 'orig'));
+});
+
+// ─── Rotation ────────────────────────────────────────────────────────────────
+
+const near = (a: number, b: number, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} ≈ ${b}`);
+
+test('rotating around a centre moves the origin and adds to the rotation', () => {
+  const p = rotatePoint({ x: 10, y: 0 }, { x: 0, y: 0 }, 90);
+  near(p.x, 0);
+  near(p.y, 10);
+  const r = rotateObject(shape(), { x: 150, y: 125 }, 90);
+  near(r.x, 175);
+  near(r.y, 75);
+  assert.equal(r.rotation, 90);
+  assert.equal(rotateObject(r, { x: 150, y: 125 }, 270).rotation, 0, 'a full turn comes back to 0');
+});
+
+test('a rotated object is hit and bounded where it is drawn', () => {
+  // 100x50 rectangle, quarter-turned around its centre (150,125): it now stands 50 wide, 100 tall.
+  const r = rotateObject(shape({ fill: '#ff000033' }), { x: 150, y: 125 }, 90);
+  const b = objectBounds(r);
+  near(b.x, 125 - 1, 1e-6);
+  near(b.width, 50 + 2, 1e-6);
+  near(b.height, 100 + 2, 1e-6);
+  assert.ok(hitTest(r, { x: 150, y: 80 }, 0), 'inside the rotated shape');
+  assert.equal(hitTest(r, { x: 105, y: 125 }, 0), false, 'where the unrotated shape was, but not any more');
+});
+
+test('erasing a rotated stroke keeps the leftover ink where it was', () => {
+  const s = rotateObject(stroke([[0, 0], [100, 0]]), { x: 0, y: 0 }, 90); // now runs down from (0,0) to (0,100)
+  const pieces = eraseStroke(s, { x: 0, y: 50 }, 8);
+  assert.ok(pieces && pieces.length === 2);
+  for (const piece of pieces!) {
+    assert.equal(piece.rotation, 0, 'rotation is baked into the points');
+    const b = objectBounds(piece);
+    assert.ok(b.x > -5 && b.x + b.width < 5, 'still on the vertical line');
+  }
+});
+
+test('diagram pieces and connectors are not rotatable', () => {
+  const page = fixtureBoard().pages[0];
+  const types = page.objects.filter(canRotate).map((o) => o.type);
+  assert.deepEqual([...new Set(types)].sort(), ['code', 'equation', 'shape', 'stroke', 'text']);
+  const node = page.objects.find((o) => o.type === 'flowNode')!;
+  assert.equal(rotateObject(node, { x: 0, y: 0 }, 45), node);
 });

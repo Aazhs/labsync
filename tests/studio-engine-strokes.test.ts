@@ -145,23 +145,23 @@ test('a click with no movement commits a dot', () => {
 test('store applies add / update / remove commands and notifies listeners', () => {
   const store = createStudioStore();
   const doc = fixtureBoard();
-  store.getState().loadBoard(doc);
+  store.loadBoard(doc.board, doc.pages);
   const page = doc.pages[0];
   const heard: Command[] = [];
   store.onCommitted((c) => heard.push(c));
 
   const stroke = { ...(page.objects[0] as StrokeObject), id: 'new-stroke', z: nextZ(page) };
-  store.getState().applyCommand({ kind: 'add', pageId: page.id, objects: [stroke] });
-  let current = store.getState().doc!.pages[0];
+  store.applyCommand({ kind: 'add', pageId: page.id, objects: [stroke] });
+  let current = store.getPage(store.getActivePageId()!)!;
   assert.equal(current.objects.at(-1)!.id, 'new-stroke');
 
   const moved = { ...stroke, x: stroke.x + 10 };
-  store.getState().applyCommand({ kind: 'update', pageId: page.id, before: [stroke], after: [moved] });
-  current = store.getState().doc!.pages[0];
+  store.applyCommand({ kind: 'update', pageId: page.id, before: [stroke], after: [moved] });
+  current = store.getPage(store.getActivePageId()!)!;
   assert.equal(current.objects.find((o) => o.id === 'new-stroke')!.x, stroke.x + 10);
 
-  store.getState().applyCommand({ kind: 'remove', pageId: page.id, objects: [moved] });
-  current = store.getState().doc!.pages[0];
+  store.applyCommand({ kind: 'remove', pageId: page.id, objects: [moved] });
+  current = store.getPage(store.getActivePageId()!)!;
   assert.equal(current.objects.length, page.objects.length);
   assert.equal(heard.length, 3);
   assert.equal(doc.pages[0], page, 'the original document is never mutated');
