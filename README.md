@@ -37,7 +37,8 @@ In a typical 60-student programming lab, the professor has no idea who's stuck, 
 | **AI Lab Assistant** | Guided Socratic hints — never spoon-feeds answers. |
 | **Instructor Dashboard** | Real-time queue of stuck students with classified error diagnosis. |
 | **Error Classification Engine** | Three-tier diagnosis: Syntax → Logic → Conceptual. |
-| **Academic Integrity** | AST-level code similarity detection + AI-generation flagging. |
+| **Class Insights** | Live completion totals, help requests, and groups of students with the same latest-run error. |
+| **Academic Integrity** | Parser-based similarity checks against current lab snapshots, with matched source excerpts for instructor review. |
 
 ---
 
@@ -175,6 +176,12 @@ src/
 ### Teacher demo class
 
 **Try the live demo** signs in as the shared demo teacher and opens a ready-made C++ lab, *Arrays and searching*, with eight sample students. They're in different states: asked for help, stuck on a syntax or logic error, coding, and done. Select a student and choose **Open student view**, or use the name buttons along the top. That opens the student's editor in a new tab, with their code and help status, and edits there show up on the dashboard live. Any teacher can open the same class with **C++ demo class**. A student's view opens only in the browser that created the class. Demo labs older than two hours are ended when a new one is created.
+
+### Class insights and academic integrity
+
+Open **Class insights** on the instructor dashboard to see how many students marked themselves done, who needs help, and which errors are recurring in students’ latest runs. Select a student to inspect their current editor snapshot.
+
+Open **Academic integrity** to compare code from students in the selected lab. The scan discounts built-in templates and the lab’s starter and latest shared instructor code. It shows candidate matches with side-by-side excerpts. **Live monitoring** refreshes the scan when code changes while this view is open. Similarity can come from common approaches to the same assignment, so review the code and context before drawing conclusions. Review status is saved in the current browser.
 
 ---
 
